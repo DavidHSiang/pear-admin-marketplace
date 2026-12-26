@@ -137,10 +137,25 @@ marketTest('filters-recovery', async ({ page, search, db, titles, button }) => {
 });
 
 marketTest('filters-invalid', async ({ page }) => {
+    const plugins = Array.from({ length: 257 }, (_, i) => ({
+        ...dict,
+        id: 'sample' + i,
+        downloads: { sqlite: { ...dict.downloads.sqlite, file: 'packages/sqlite/sample' + i + '.zip' } },
+    }));
+    await page.route(
+        '**' + catalogPath,
+        (route) => route.fulfill({ json: { format: 1, plugins: plugins.slice(0, 256) } }),
+        { times: 1 },
+    );
+    await page.goto(entry);
+    await page.locator('article').last().waitFor();
+    assert.equal(await page.locator('article').count(), 256);
     const invalid = [
+        { format: 1, plugins: [{ ...dict, category: ['business'] }] },
+        { ...catalog, connector: { ...catalog.connector, file: 'packages/unknown.zip' } },
         { format: 2, plugins: [] },
         { format: 1, plugins: [dict, dict] },
-        { format: 1, plugins: Array.from({ length: 257 }, () => dict) },
+        { format: 1, plugins },
         { format: 1, plugins: [], padding: '好'.repeat(350000) },
     ];
     for (const file of [
@@ -246,9 +261,16 @@ marketTest('detail', async ({ page, db, link, requests }) => {
 
 marketTest('detail-partial', async ({ page, db, link }) => {
     const plugins = [
-        { ...dict, downloads: { sqlite: dict.downloads.sqlite }, optional: ['absent'] },
+        { ...dict, downloads: { sqlite: dict.downloads.sqlite }, optional: ['absent', 'otherDriver'] },
+        {
+            ...dict,
+            id: 'otherDriver',
+            name: '异库插件',
+            downloads: { mysql: dict.downloads.mysql },
+            optional: ['otherDriver'],
+        },
         { ...catalog.plugins.find((p) => p.id === 'realip'), required: ['gone'] },
-        { ...catalog.plugins.find((p) => p.id === 'log'), required: ['log'] },
+        { ...catalog.plugins.find((p) => p.id === 'log'), required: [], optional: ['log'] },
     ];
     await page.route('**' + catalogPath, (route) => route.fulfill({ json: { format: 1, plugins } }));
     await page.goto(entry + '?db=mysql#plugin/dict');

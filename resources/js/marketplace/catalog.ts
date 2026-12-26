@@ -28,7 +28,7 @@ export function filterPlugins(plugins: Plugin[], { q, category, db }: Filters) {
 }
 
 export function isCategory(value: string): value is Category {
-    return Object.hasOwn(categories, value);
+    return typeof value === 'string' && Object.hasOwn(categories, value);
 }
 
 export function formatSize(size: number) {
@@ -83,6 +83,7 @@ export function parseCatalog(payload: unknown): Catalog {
     if (catalog.connector !== undefined) {
         const connector = catalog.connector;
         ensure(connector.id === 'marketplace' && validLabel(connector.name) && validLabel(connector.version));
+        ensure(connector.file === 'packages/marketplace-1.0.0.zip');
         validatePackage(connector, 'packages/');
     }
     return catalog;
@@ -115,6 +116,48 @@ export async function loadCatalog(url: string, signal: AbortSignal) {
     }
 }
 
-export function packageFor(plugin: Plugin, db: Driver | '') {
-    return db ? plugin.downloads[db] : undefined;
+export function dependencyOrder(plugin: Plugin, plugins: Map<string, Plugin>, db: Driver | '') {
+    const required = new Set<Plugin>();
+    const pending = new Set<Plugin>();
+    const visited = new Set<Plugin>();
+    const order: Plugin[] = [];
+    let issue = '';
+
+    function include(item: Plugin) {
+        if (required.has(item)) return;
+        required.add(item);
+        for (const id of item.required) {
+            const dep = plugins.get(id);
+            if (!dep || (db && !dep.downloads[db])) {
+                issue ||= '暂缺必需依赖「' + (dep?.name ?? id) + '」';
+            } else include(dep);
+        }
+    }
+
+    function visit(item: Plugin) {
+        if (visited.has(item) || issue) return;
+        if (pending.has(item)) {
+            issue = '检测到循环依赖，请联系插件作者';
+            return;
+        }
+        pending.add(item);
+        for (const id of [...item.required, ...item.optional]) {
+            const dep = plugins.get(id);
+            if (dep && (!db || dep.downloads[db])) visit(dep);
+        }
+        pending.delete(item);
+        visited.add(item);
+        if (required.has(item)) order.push(item);
+    }
+
+    include(plugin);
+    visit(plugin);
+    return { order, issue };
+}
+
+export function packageFor(plugin: Plugin, db: Driver | '', plugins: Map<string, Plugin>) {
+    const item = db ? plugin.downloads[db] : undefined;
+    const dependencies = dependencyOrder(plugin, plugins, db);
+    const issue = db && !item ? '此版本没有 ' + drivers[db] + ' 安装包' : dependencies.issue;
+    return { download: issue ? undefined : item, issue, order: dependencies.order };
 }
