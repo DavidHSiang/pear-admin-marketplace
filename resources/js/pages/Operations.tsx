@@ -47,6 +47,7 @@ const actions: Record<string, string> = {
     delisted: '下架',
     withdrawn: '紧急撤回',
     restored: '恢复',
+    rollback: '快照回退',
 };
 const packages = { ...drivers, connector: '入口包' };
 const targets = {
