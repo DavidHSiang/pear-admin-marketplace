@@ -566,7 +566,7 @@ fn validate_graph(plugins: &[Plugin]) -> Result<(), String> {
         let (required, optional) = dependencies(id, plugin);
         for driver in DRIVERS {
             if plugin.is_none_or(|p| p.downloads.contains_key(driver)) {
-                check_selection(&merged, driver, &[id]).map_err(|e| format!("{id} 的必需依赖检查失败，{e}"))?;
+                check_required_closure(&merged, driver, &[id]).map_err(|e| format!("{id} 的必需依赖检查失败，{e}"))?;
             }
         }
         let deps: BTreeSet<_> = required
@@ -595,10 +595,20 @@ pub fn validate_selection(plugins: &[Plugin], driver: &str, ids: &[&str]) -> Res
     if !DRIVERS.contains(&driver) {
         return Err(format!("无效驱动 {driver}"));
     }
-    check_selection(&merged_library(plugins), driver, ids)
+    let library = merged_library(plugins);
+    let selected: BTreeSet<_> = ids.iter().copied().collect();
+    for &id in &selected {
+        let &plugin = library.get(id).ok_or_else(|| format!("缺少插件 {id}"))?;
+        for required in dependencies(id, plugin).0 {
+            if !selected.contains(required) {
+                return Err(format!("{id} 必须同时选择 {required}"));
+            }
+        }
+    }
+    check_required_closure(&library, driver, ids)
 }
 
-fn check_selection(library: &Library<'_>, driver: &str, ids: &[&str]) -> Result<(), String> {
+fn check_required_closure(library: &Library<'_>, driver: &str, ids: &[&str]) -> Result<(), String> {
     let mut pending = ids.to_vec();
     let mut seen = BTreeSet::new();
     let mut total = 0;
@@ -796,6 +806,25 @@ mod tests {
     }
 
     #[test]
+    fn the_cli_requires_explicit_dependencies_but_not_optional_ones() {
+        assert!(
+            validate_selection(&[], "sqlite", &["realip"])
+                .unwrap_err()
+                .contains("log")
+        );
+        validate_selection(&[], "sqlite", &["realip", "log"]).unwrap();
+        validate_selection(&[], "sqlite", &["mail"]).unwrap();
+        let mut data = sample();
+        data["plugins"][0]["required"] = json!(["p1"]);
+        let catalog = parse(&data).unwrap();
+        assert!(
+            validate_selection(&catalog.plugins, "mysql", &["p0"])
+                .unwrap_err()
+                .contains("p1")
+        );
+    }
+
+    #[test]
     fn size_budget_counts_each_required_remote_download_once_per_selection() {
         let mut data = sample();
         for p in data["plugins"].as_array_mut().unwrap() {
@@ -803,9 +832,9 @@ mod tests {
         }
         data["plugins"][0]["required"] = json!(["p1", "p2", "p3", "dict"]);
         let catalog = parse(&data).unwrap();
-        validate_selection(&catalog.plugins, "mysql", &["p0", "p1", "dict"]).unwrap();
+        validate_selection(&catalog.plugins, "mysql", &["p0", "p1", "p2", "p3", "dict", "p1"]).unwrap();
         assert!(
-            validate_selection(&catalog.plugins, "mysql", &["p0", "p4"])
+            validate_selection(&catalog.plugins, "mysql", &["p0", "p1", "p2", "p3", "dict", "p4"])
                 .unwrap_err()
                 .contains("256 MiB")
         );
