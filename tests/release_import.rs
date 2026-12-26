@@ -42,3 +42,68 @@ fn a_changed_zip_signature_fails_before_parsing() {
     let error = release::verify(file).err().expect("篡改后必须拒绝");
     assert!(error.contains("归档 SHA-256"), "{error}");
 }
+
+use laravel::{Application, db};
+use std::process::Command;
+
+async fn database_changes() -> String {
+    db::query!("SELECT coalesce(json_agg((relname, n_tup_ins, n_tup_upd, n_tup_del) ORDER BY relname)::text, '[]') FROM pg_stat_user_tables")
+        .scalar::<String>().await.unwrap().unwrap()
+}
+
+#[laravel::test]
+async fn dry_run_reports_each_package_without_writing(_app: Application) {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = dir.path().join("storage/app/private");
+    fs::create_dir_all(&storage).unwrap();
+    let original = official_archive().canonicalize().unwrap();
+    let invalid = dir.path().join("tampered.zip");
+    fs::write(&invalid, b"invalid").unwrap();
+    let database = db::query!("SELECT current_database()::text")
+        .scalar::<String>()
+        .await
+        .unwrap()
+        .unwrap();
+    let url = env::var("DATABASE_URL").unwrap();
+    let (base, _) = url.rsplit_once('/').unwrap();
+    for path in [&original, &invalid] {
+        let before = database_changes().await;
+        let result = Command::new(env!("CARGO_BIN_EXE_pear-admin-marketplace"))
+            .current_dir(dir.path())
+            .env("APP_ENV", "testing")
+            .env(
+                "APP_KEY",
+                &release::sha256(dir.path().as_os_str().as_encoded_bytes())[..32],
+            )
+            .env("DATABASE_URL", format!("{base}/{database}"))
+            .env("MARKETPLACE_STORAGE", &storage)
+            .arg("marketplace:import")
+            .arg(path)
+            .arg("--dry-run")
+            .output()
+            .unwrap();
+        let output = format!(
+            "{}{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+        if path == &original {
+            assert!(result.status.success(), "{output}");
+            assert_eq!(output.matches("插件通过 ").count(), 10);
+            assert_eq!(output.matches("驱动包通过 ").count(), 30);
+            assert_eq!(output.matches("入口包通过 ").count(), 1);
+            for file in release::verify(&original).unwrap().packages().keys() {
+                assert!(output.contains(file), "{file}");
+            }
+        } else {
+            assert!(!result.status.success());
+            assert!(output.contains("归档 SHA-256"), "{output}");
+        }
+        assert_eq!(before, database_changes().await);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+        assert_eq!(fs::read_dir(dir.path().join("storage")).unwrap().count(), 1);
+        assert_eq!(fs::read_dir(storage.parent().unwrap()).unwrap().count(), 1);
+        assert_eq!(fs::read_dir(&storage).unwrap().count(), 0);
+        assert_eq!(fs::read(&invalid).unwrap(), b"invalid");
+    }
+}
