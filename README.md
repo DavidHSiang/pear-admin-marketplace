@@ -1,59 +1,49 @@
 # Pear Admin Marketplace
 
-Pear Admin 的独立免费插件市场。目标是让开发者提交一个版本，通过审核后，访客、管理后台和 `pear-admin-laravel init` 都能下载与项目数据库匹配的插件包。
-
-**当前进度**　支持对 v2.2.0 发行包进行试导入、激活和同源下载。浏览与投稿流程正在开发。
-
-[查看实施计划、兼容基准与各阶段验收标准](docs/IMPLEMENTATION.md)
+基于 Laravel for Rust 0.5、PostgreSQL、Inertia 和 React 的独立免费插件市场。网站、Pear Admin 后台和 `pear-admin-laravel init` 共用一个发布目录。审核通过的新插件无需等待脚手架发版。
 
 ## 本地启动
 
-建议使用 Rust 1.99 或更新版本、Node.js 24 和 PostgreSQL 18。以下步骤在仓库根目录执行。
-
-首次从 Git 获取代码时，先安装依赖并准备本机配置。已有 `.env` 和应用密钥的工作区只需安装依赖。
+准备 Rust 1.99+、Node.js 24+、PostgreSQL 18、`curl` 和 `unzip`。以下命令在仓库根目录执行，适用于首次安装。已有配置请保留原来的 `.env` 和应用密钥。
 
 ```bash
 npm ci
 cp .env.example .env
 cargo run --locked -- key:generate
+mkdir -p storage/app/marketplace storage/market-ledger
+chmod 700 storage/app/marketplace storage/market-ledger
 ```
 
-在 `.env` 中把 `DATABASE_URL` 指向本地专用数据库，示例库名为 `pear_admin_marketplace`。确认 PostgreSQL 已启动、库已创建且账号有迁移权限。
+创建专用 PostgreSQL 数据库。在 `.env` 填写 `DATABASE_URL`，将 `MARKET_DISABLE_DIR` 设为 `storage/market-ledger` 的**绝对路径**。禁用记录和私有包不能放在公开目录中，也不能互相包含。正式环境需要独立保管禁用记录。示例配置使用本地日志邮箱。
 
 ```bash
 cargo run --locked -- migrate
-PEAR_MARKET_ARCHIVE=$(sh tools/fetch-baseline.sh)
+export PEAR_MARKET_ARCHIVE="$(sh tools/fetch-baseline.sh)"
 cargo run --locked -- marketplace:import "$PEAR_MARKET_ARCHIVE" --dry-run
 cargo run --locked -- marketplace:import "$PEAR_MARKET_ARCHIVE" --activate
 npm run dev
 ```
 
-打开 [本机应用](http://127.0.0.1:8000)。开发命令同时启动 Web 服务、队列与 Vite。
+打开[本机插件市场](http://127.0.0.1:8000/)。开发命令会同时启动 Web 服务、队列与前端。已有 v2.2.0 的 `pear-plugin-marketplace-2.2.0.zip` 时，可将 `PEAR_MARKET_ARCHIVE` 直接指向原件。初始目录包含 10 个插件的 30 份数据库安装包和 1 个后台入口包。
 
-执行 `tools/fetch-baseline.sh` 会下载并核对正式归档的固定 SHA-256，缓存保存在 `target/fixtures`。离线时可直接指定已下载归档的绝对路径。设置 `MARKET_STORAGE` 可指定 Web 根目录之外的私有持久卷，默认位于 `storage/app/marketplace`。确保该卷支持硬链接。
+## 使用
 
-## 检查
+- 访客可以搜索和筛选插件，按 PostgreSQL、MySQL 或 SQLite 下载，查看依赖与安装指引。市场服务自身使用 PostgreSQL。
+- 从[开发者中心](http://127.0.0.1:8000/developer)注册，在本机队列日志中打开验证邮件链接。创建插件和版本，逐个上传对应数据库的 ZIP。校验通过后提交审核。市场只解析归档，不编译或执行插件。
+- 使用独立已验证账号进行[审核](http://127.0.0.1:8000/reviews)与[运营](http://127.0.0.1:8000/operations)。角色由维护者通过命令行设置。审核人不能审核自己的投稿。作者和运营可以查看各自权限范围内的[下载统计](http://127.0.0.1:8000/statistics)。
 
-测试使用框架的数据库副本机制。请用专门的本地测试账号，在当前终端导出 `DATABASE_URL`。该账号需要创建测试库的权限。
-
-```bash
-PEAR_MARKET_ARCHIVE=$(sh tools/fetch-baseline.sh)
-export PEAR_MARKET_ARCHIVE
-cargo fmt --check
-cargo test --locked
-npm run types:check
-npm run check
-npm run build
-```
-
-真实 CLI 联调需要 `unzip` 和原版 v2.2.0，建议安装到独立目录，避免覆盖全局命令。测试包含三种目标数据库的项目生成以及失败后清理和重试。
+已安装原版 v2.2.0 的开发者可以直接连接本机市场。
 
 ```bash
-cargo install --locked --root "$PWD/target/pear-cli" --version '=2.2.0' pear-admin-laravel
-export PEAR_ADMIN_CLI="$PWD/target/pear-cli/bin/pear-admin-laravel"
-node --test tests/compat/cli.test.mjs
+pear-admin-laravel init --marketplace-url http://127.0.0.1:8000/marketplace/index.html
 ```
 
-## 与脚手架的分工
+发布目录位于 `/marketplace/catalog.json`，ZIP 使用同源相对路径。后台嵌入须单独配置允许的宿主来源。切换候选地址不会改写已生成的项目。
 
-[pear-admin-laravel](https://github.com/DavidHSiang/pear-admin-laravel) 负责开发和打包插件、生成项目及运行插件。本仓库负责目录、版本分发、开发者中心和审核台，两边通过 v2.2.0 已支持的 `catalog.json` 和 ZIP 文件对接。现有静态市场仍可使用。
+## 文档
+
+- [运行、角色、对账和快照回退](docs/OPERATIONS.md)
+- [后台接入与三库实测](docs/EMBEDDING.md)
+- [备份、隔离恢复和静态回退](docs/RECOVERY.md)
+- [实施范围与验收标准](docs/IMPLEMENTATION.md)
+- [脚手架仓库](https://github.com/DavidHSiang/pear-admin-laravel)

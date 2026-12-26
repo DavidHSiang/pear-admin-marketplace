@@ -71,7 +71,7 @@ jobs:
                   npm run build
                   npm exec -- playwright-core install --with-deps chromium
                   export PEAR_ADMIN_CLI="$RUNNER_TEMP/pear/bin/pear-admin-laravel"
-                  node --test --test-concurrency=1 tests/compat/cli.test.mjs tests/compat/public-market.test.mjs
+                  node --test --test-concurrency=1 tests/compat/{cli,public-market,developer,published,verify,candidate,switch,static}.test.mjs
 
     frontend:
         name: Frontend

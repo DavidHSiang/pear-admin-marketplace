@@ -22,3 +22,6 @@ Thumbs.db
 
 # Local GSD planning records
 /.planning/
+
+/storage/market-ledger/
+/storage/preview/

@@ -1,0 +1,80 @@
+# 市场运维
+
+## 首次激活和日常运行
+
+先按[本地启动](../README.md)生成应用密钥并迁移数据库。用户上传、隔离区和发布包使用 `MARKET_STORAGE`，文件系统须支持硬链接。`MARKET_DISABLE_DIR` 是独立、私有、可持久写入的绝对路径。所有服务进程必须看到同一份数据。新库首次激活初始化禁用记录。不要清空、回填旧水位或把这个目录随数据库一起回滚。
+
+仅当从尚无禁用记录的早期单快照开发库升级时，迁移后可在维护窗口指定独立空目录，确认该库从未发生下架或撤回，再执行 `marketplace:initialize-disables --actor ops --confirm-no-prior-disables`。已有禁用记录的库必须使用[恢复流程](RECOVERY.md)。
+
+非开发启动先执行 `npm ci`、`npm run build`、`cargo build --locked --release`。以下命令均在应用根目录执行。Web 服务和 worker 分别常驻，每分钟运行一次调度命令，补派漏发任务。
+
+```bash
+target/release/pear-admin-marketplace serve --host 127.0.0.1 --port 8000
+target/release/pear-admin-marketplace queue:work database --sleep=1
+target/release/pear-admin-marketplace schedule:run
+```
+
+采用真实邮件传输前先正确设置 `APP_URL`、邮件发件人和 SMTP 连接，确认收件人能访问签名链接。保护本地日志邮箱。公开环境应关闭调试，开启 HTTPS、会话加密与安全 Cookie。仅反代上传修订的 POST 请求时允许 65 MiB 的 multipart 请求，单次一个文件，最大 64 MiB。其他请求保持原有限制。目录、包及受限页面禁止代理缓存。保留 `Content-Security-Policy` 和 `X-Frame-Options` 原始语义，避免代理给可嵌入入口追加同源限制。
+
+## 账号与职责
+
+请通过数据库只读查询 `SELECT id,name,email_verified_at,role FROM users ORDER BY id` 确认人员编号。以下编号为示例。新账户默认是开发者，角色更改记录操作者和原因，恢复开发者身份使用 `developer`。
+
+```bash
+cargo run --locked -- marketplace:role 2 reviewer --actor maintainer --reason '负责插件审核'
+cargo run --locked -- marketplace:role 3 operator --actor maintainer --reason '负责下架和撤回'
+```
+
+审核时核对资料变更、安装包摘要、适配说明和预览。目录变化后必须重新预览。正常换版保留历史链接。常规下架封禁指定路径，紧急撤回同时封禁同摘要别名，依赖该包的失效变体一并退出目录。撤回后清理任何旧代理缓存，已选中问题包的向导需重新打开并改选可用版本。已下载的文件无法远程收回。
+
+统计按 UTC 日期、插件、版本和数据库汇总成功响应的 GET 请求。重复下载、对账和自动化检查也会计数。HEAD、失败和已禁用请求不计数。统计不代表安装成功或客户端完整接收。恢复后审计中的恢复前修订编号仅标识原库记录。
+
+## 本机 HTTPS 候选源
+
+在未发布新投稿的候选环境，用固定 v2.2.0 正式归档做一次基线比对。工具只接受回环 HTTPS 源，CA 仅供本次连接使用。候选地址不含路径，反代必须保留 `/marketplace/`。任一响应头、摘要、路径、证书、状态或长度异常即停止切换并保持原站。
+
+```bash
+export PEAR_MARKET_ARCHIVE="$(sh tools/fetch-baseline.sh)"
+export PEAR_CANDIDATE_ORIGIN=https://127.0.0.1:32120
+export PEAR_CANDIDATE_CA=/absolute/path/to/test-ca.pem
+node tools/verify-market.mjs
+```
+
+`candidate.test.mjs` 在一次性目录生成临时证书，自动启动候选环境并验证改写错误。原版 v2.2.0 CLI 使用自带的公共根证书，测试中通过回环转发器访问由本次 CA 校验的 HTTPS 源。浏览器限本次公钥直连。实际接入旧版 CLI 时请使用公开受信证书，或用仅本机可见的 HTTP 回环地址。当前交付没有分配或启用公网域名。
+
+## 回退快照
+
+从运营记录选择目标快照，先预检，再把结果中的代次与目标摘要传给激活命令。以下以快照 12 为例。
+
+```bash
+cargo run --locked -- marketplace:rollback 12 --dry-run
+cargo run --locked -- marketplace:rollback 12 --activate \
+  --generation 17 --catalog-sha256 "$TARGET_SHA256" \
+  --actor maintainer --reason '切回已复核的目录'
+```
+
+`TARGET_SHA256` 须为本次预检返回的 `catalog_sha256`，`17` 替换为实际 `generation`。被禁用、文件不全或代次过期时不得强行切换。恢复前先校验独立禁用记录和文件，再按[备份恢复手册](RECOVERY.md)演练。
+
+## 复验
+
+准备专用测试库。当前终端的 `DATABASE_URL` 指向该库，账号有创建临时测试库的权限。安装 PostgreSQL 同主版本客户端、OpenSSL、zip、unzip 和对应 Chromium。`PEAR_ADMIN_CLI` 指向未修改的 v2.2.0 正式完整版，或在独立目录用 `cargo install --locked --root "$PWD/target/pear-cli" --version '=2.2.0' pear-admin-laravel` 安装。Cargo 安装版首次使用需要能下载对应模板。
+
+```bash
+export PEAR_MARKET_ARCHIVE="$(sh tools/fetch-baseline.sh)"
+npm ci
+npm exec -- playwright-core install chromium
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+npm run types:check
+npm run check
+npm run build
+node --test --test-concurrency=1 tests/compat/{cli,public-market,developer,published,verify,candidate,switch,static,recovery}.test.mjs
+```
+
+真实后台另按[嵌入验收](EMBEDDING.md)准备。三个原版后台均把 `PEAR_MARKETPLACE_URL` 设为 `https://127.0.0.1:32120/marketplace/index.html` 后，可分别复验动态站和带禁用记录保护的静态应急副本。
+
+```bash
+PEAR_EMBED_HTTPS=1 node --test tests/compat/embed.test.mjs
+PEAR_EMBED_HTTPS=1 PEAR_EMBED_STATIC=1 node --test tests/compat/embed.test.mjs
+```
