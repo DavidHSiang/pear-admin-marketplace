@@ -2,7 +2,6 @@ use std::{
     fs::{self, File},
     io::{ErrorKind, Read, Write},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
 };
 
 use laravel::{Error, config::Section, db, model::model};
@@ -186,12 +185,6 @@ pub(crate) fn store_blob(sha256: &str, bytes: &[u8]) -> laravel::Result<()> {
 
 // A hard link only publishes a complete file and cannot replace a concurrent writer's blob.
 fn publish_blob(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let temp = path.with_extension(format!(
-        "{}.{}.part",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
     let mut options = File::options();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -199,7 +192,15 @@ fn publish_blob(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let mut file = options.open(&temp)?;
+    let mut sequence = 0_u64;
+    let (temp, mut file) = loop {
+        let temp = path.with_extension(format!("{}.{sequence}.part", std::process::id()));
+        match options.open(&temp) {
+            Ok(file) => break (temp, file),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => sequence += 1,
+            Err(e) => return Err(e),
+        }
+    };
     let result = (|| {
         file.write_all(bytes)?;
         file.sync_all()?;

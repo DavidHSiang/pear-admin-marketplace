@@ -175,8 +175,11 @@ async fn partial_writes_and_corrupt_existing_blobs_are_retryable_without_replace
     let first_path = snapshot::blob_path(&release::sha256(first))?;
     let last_path = snapshot::blob_path(&release::sha256(last))?;
     fs::create_dir_all(&last_path)?;
+    let stale = first_path.with_extension(format!("{}.0.part", std::process::id()));
+    fs::write(&stale, b"incomplete")?;
     assert!(snapshot::activate(&release).await.is_err());
     assert_eq!(&fs::read(&first_path)?, first);
+    assert_eq!(fs::read(stale)?, b"incomplete");
     assert!(snapshot::current().await?.is_none());
     fs::remove_dir(&last_path)?;
     let tampered = vec![0; last.len()];
