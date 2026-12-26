@@ -6,46 +6,18 @@ import {
     formatSize,
     isDriver,
     isCategory,
-    loadCatalog,
     packageFor,
-    type Catalog,
     type Driver,
     type Filters,
     type Plugin,
 } from '@/marketplace/catalog';
 
+import { useCatalog } from '@/marketplace/useCatalog';
 import { Download, DriverSelect, PluginDetail } from '@/components/marketplace/PluginDetail';
 import { Guide, Connect } from '@/components/marketplace/Guides';
 import { Pear, PluginIcon, Icon } from '@/components/marketplace/Icons';
 
 type MarketProps = { catalogUrl: string; embedMode: 'standalone' | 'invalid' | 'locked'; lockedDriver: Driver | null };
-
-function useCatalog(url: string) {
-    const [catalog, setCatalog] = useState<Catalog>();
-    const [failed, setFailed] = useState(false);
-    const [attempt, setAttempt] = useState(0);
-
-    useEffect(() => {
-        const controller = new AbortController();
-        loadCatalog(url, controller.signal).then(
-            (result) => {
-                if (!controller.signal.aborted) setCatalog(result);
-            },
-            () => {
-                if (!controller.signal.aborted) setFailed(true);
-            },
-        );
-        return () => controller.abort();
-    }, [url, attempt]);
-
-    function reload() {
-        setFailed(false);
-        setCatalog(undefined);
-        setAttempt(attempt + 1);
-    }
-
-    return { catalog, failed, reload };
-}
 
 function filtersFromUrl(locked: Driver | null): Filters & { invalidDb: boolean } {
     const params = new URLSearchParams(location.search);

@@ -18,6 +18,14 @@ target/release/pear-admin-marketplace schedule:run
 
 采用真实邮件传输前先正确设置 `APP_URL`、邮件发件人和 SMTP 连接，确认收件人能访问签名链接。保护本地日志邮箱。公开环境应关闭调试，开启 HTTPS、会话加密与安全 Cookie。仅反代上传修订的 POST 请求时允许 65 MiB 的 multipart 请求，单次一个文件，最大 64 MiB。其他请求保持原有限制。目录、包及受限页面禁止代理缓存。保留 `Content-Security-Policy` 和 `X-Frame-Options` 原始语义，避免代理给可嵌入入口追加同源限制。
 
+## 同域官网
+
+默认 `MARKET_SITE_MODE=false`，独立部署继续从 `/` 打开市场。网站与市场由同一台机器分流时，可将市场服务限制在回环地址，设置 `MARKET_SITE_MODE=true` 和对外的 `APP_URL`，使 Web 服务与队列使用同一来源。官网模式只信任来自 `127.0.0.1` 的转发头。网关应校验 Host、覆盖转发头，并将 `/store` 和 `/store/plugins/{id}` 转给市场。保持插件 ID 大小写，不缓存页面。
+
+先确认这两个路径和开发者中心的返回入口，再切换官网导航。两仓的导航 JSON 应逐字一致，市场副本为 `resources/js/marketplace/navigation.json`。原版 CLI 与后台始终使用 `/marketplace/index.html`，只有这个页面允许按授权来源嵌入。
+
+回退时先把官网入口改回 `/marketplace/index.html`。若仍经同一回环代理提供 HTTPS，保留对外 `APP_URL`，设置 `MARKET_TRUST_LOOPBACK_PROXY=true` 和 `MARKET_SITE_MODE=false`，重启市场并验证登录跳转仍为 HTTPS、`/store` 返回 404。仅启用代理信任时，开发者中心返回 `/marketplace/index.html`，官网路由保持关闭。两个开关未设置或均为 `false` 时，独立部署不信任任何额外代理。两个开关中任一开启时，唯一信任地址均为 `127.0.0.1`。
+
 ## 账号与职责
 
 请通过数据库只读查询 `SELECT id,name,email_verified_at,role FROM users ORDER BY id` 确认人员编号。以下编号为示例。新账户默认是开发者，角色更改记录操作者和原因，恢复开发者身份使用 `developer`。
@@ -71,7 +79,7 @@ cargo test --locked
 npm run types:check
 npm run check
 npm run build
-node --test --test-concurrency=1 tests/compat/{cli,public-market,developer,published,verify,candidate,switch,static,recovery}.test.mjs
+node --test --test-concurrency=1 tests/compat/{cli,public-market,store,developer,published,verify,candidate,switch,static,recovery}.test.mjs
 ```
 
 真实后台另按[嵌入验收](EMBEDDING.md)准备。三个原版后台均把 `PEAR_MARKETPLACE_URL` 设为 `https://127.0.0.1:32120/marketplace/index.html` 后，可分别复验动态站和带禁用记录保护的静态应急副本。

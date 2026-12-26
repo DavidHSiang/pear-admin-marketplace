@@ -6,4 +6,5 @@ pub mod operations;
 pub mod reviews;
 pub mod revisions;
 pub mod statistics;
+pub mod store;
 pub mod welcome;

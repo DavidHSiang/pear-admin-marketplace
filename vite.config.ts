@@ -13,7 +13,8 @@ export default defineConfig(({ isSsrBuild }) => ({
         printWidth: 120,
         tabWidth: 4,
         singleQuote: true,
-        ignorePatterns: ['**/*.md', 'resources/views/**'],
+        // Keep the versioned website navigation byte-identical across repositories.
+        ignorePatterns: ['**/*.md', 'resources/views/**', 'resources/js/marketplace/navigation.json'],
     },
     plugins: lazyPlugins(() => [
         laravel({

@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "brand": "Pear Admin Laravel",
+  "accent": "#087e60",
+  "ink": "#142b26",
+  "links": [
+    {
+      "title": "首页",
+      "href": "/"
+    },
+    {
+      "title": "文档",
+      "href": "/docs/"
+    },
+    {
+      "title": "插件市场",
+      "href": "/store"
+    },
+    {
+      "title": "版本记录",
+      "href": "/releases/"
+    },
+    {
+      "title": "GitHub",
+      "href": "https://github.com/DavidHSiang/pear-admin-laravel"
+    }
+  ],
+  "action": {
+    "title": "快速开始",
+    "href": "/docs/quick-start/"
+  }
+}

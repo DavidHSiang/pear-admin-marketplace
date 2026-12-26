@@ -23,7 +23,8 @@ export function filterPlugins(plugins: Plugin[], { q, category, db }: Filters) {
         (plugin) =>
             (!category || plugin.category === category) &&
             (!db || plugin.downloads[db]) &&
-            (!search || plugin.name.toLowerCase().includes(search) || plugin.id.toLowerCase().includes(search)),
+            (!search ||
+                [plugin.name, plugin.id, plugin.description].some((value) => value.toLowerCase().includes(search))),
     );
 }
 

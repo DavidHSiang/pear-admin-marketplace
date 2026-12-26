@@ -16,7 +16,10 @@ pub fn configure() -> ApplicationBuilder {
         .with_auth(|auth, _| {
             auth.session::<model::Users<User>>();
         })
-        .with_routing(|routing, _| {
+        .with_routing(|routing, config| {
+            if config.section::<Website>().enabled == Some(true) {
+                routing.routes(routes::store);
+            }
             routing
                 .web(routes::web::routes)
                 .api(routes::api::routes)
@@ -25,7 +28,8 @@ pub fn configure() -> ApplicationBuilder {
                 .health("/up");
         })
         .with_middleware(|middleware, config| {
-            if config.section::<Website>().enabled == Some(true) {
+            let website = config.section::<Website>();
+            if website.enabled == Some(true) || website.trust_loopback_proxy == Some(true) {
                 middleware.trust_proxies(["127.0.0.1"]);
             }
             let origins = config

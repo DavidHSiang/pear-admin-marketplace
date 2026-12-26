@@ -434,6 +434,10 @@ pub async fn replay(tx: &mut db::Transaction<'_>) -> laravel::Result<u64> {
 }
 
 pub async fn current() -> laravel::Result<Option<snapshot::Snapshot>> {
+    Ok(current_with_catalog().await?.map(|(snapshot, _)| snapshot))
+}
+
+pub(crate) async fn current_with_catalog() -> laravel::Result<Option<(snapshot::Snapshot, release::Catalog)>> {
     db::transaction(async |tx| {
         let current = db::query!(
             tx,
@@ -441,11 +445,12 @@ pub async fn current() -> laravel::Result<Option<snapshot::Snapshot>> {
         )
         .select_one_as::<snapshot::Snapshot>()
         .await?;
-        if let Some(ref active) = current {
-            let catalog = release::validate_catalog(active.catalog.as_bytes()).map_err(Error::msg)?;
-            snapshot::ensure_enabled(tx, &catalog).await?;
-        }
-        Ok(current)
+        let Some(active) = current else {
+            return Ok(None);
+        };
+        let catalog = release::validate_catalog(active.catalog.as_bytes()).map_err(Error::msg)?;
+        snapshot::ensure_enabled(tx, &catalog).await?;
+        Ok(Some((active, catalog)))
     })
     .await
 }

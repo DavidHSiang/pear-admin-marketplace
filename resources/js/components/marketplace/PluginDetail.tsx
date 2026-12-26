@@ -46,7 +46,13 @@ export function DriverSelect({ db, onChange, locked }: DriverProps) {
 
 export function Download({ item, name }: { item: Package; name: string }) {
     return (
-        <a className="primary" href={'/marketplace/' + item.file} download aria-label={'下载 ZIP · ' + name}>
+        <a
+            data-download
+            className="primary"
+            href={'/marketplace/' + item.file}
+            download
+            aria-label={'下载 ZIP · ' + name}
+        >
             <Icon name="download" />
             下载 ZIP
         </a>
@@ -66,7 +72,7 @@ export function PackageFacts({ item }: { item: Package }) {
             </dd>
             <dt>SHA-256</dt>
             <dd>
-                <code>{item.sha256}</code>
+                <code data-sha256>{item.sha256}</code>
             </dd>
         </dl>
     );

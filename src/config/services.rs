@@ -10,6 +10,8 @@ pub struct Sentry {
 pub(crate) struct Website {
     #[env("MARKET_SITE_MODE")]
     pub enabled: Option<bool>,
+    #[env("MARKET_TRUST_LOOPBACK_PROXY")]
+    pub trust_loopback_proxy: Option<bool>,
 }
 
 #[derive(Clone, Section)]

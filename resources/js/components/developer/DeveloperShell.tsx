@@ -1,4 +1,4 @@
-import { Form, Head } from '@inertiajs/react';
+import { Form, Head, usePage } from '@inertiajs/react';
 import type { ReactNode } from 'react';
 import { Icon, Pear } from '@/components/marketplace/Icons';
 import '../../../css/developer.css';
@@ -35,6 +35,7 @@ export function Logout() {
 type ShellProps = { title: string; children: ReactNode; actions?: ReactNode; status?: string | null };
 
 export function DeveloperShell({ title, children, actions, status }: ShellProps) {
+    const { marketUrl } = usePage<{ marketUrl: string }>().props;
     return (
         <div className="market developer">
             <Head title={title + ' · Pear Admin'} />
@@ -45,7 +46,7 @@ export function DeveloperShell({ title, children, actions, status }: ShellProps)
                         Pear Admin
                     </a>
                     <nav aria-label="开发者导航">
-                        <a href="/">插件市场</a>
+                        <a href={marketUrl}>插件市场</a>
                         {actions}
                     </nav>
                 </div>
