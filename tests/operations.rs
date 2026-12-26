@@ -74,6 +74,22 @@ async fn audit_search_joins_submission_and_decision_history(app: Application) ->
             .await
             .assert_status(400);
     }
-    app.assert_database_count("audit_events", 2).await;
+    db::query!(
+        "INSERT INTO audit_events(actor,action,reason,generation,details)
+        VALUES ('legacy-operator','withdrawn','备份后撤回',7,
+            jsonb_build_object('replayed',true,'original_revision_id',90001))"
+    )
+    .insert()
+    .await?;
+    app.get("/operations?revision=90001")
+        .acting_as(&actor)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .has_count("events", 1)
+        .equals("events.0.action", "withdrawn")
+        .equals("events.0.original_revision_id", 90001)
+        .equals("events.0.revision_id", serde_json::Value::Null);
+    app.assert_database_count("audit_events", 3).await;
     Ok(())
 }

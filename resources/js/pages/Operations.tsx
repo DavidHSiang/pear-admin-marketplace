@@ -22,6 +22,7 @@ type EventRow = {
     actor: string;
     reason: string;
     revision_id: number | null;
+    original_revision_id: number | null;
     generation: number | null;
     from_snapshot_id: number | null;
     to_snapshot_id: number | null;
@@ -47,6 +48,7 @@ const actions: Record<string, string> = {
     delisted: '下架',
     withdrawn: '紧急撤回',
     restored: '恢复',
+    repaired: '修复禁用记录',
     rollback: '快照回退',
 };
 const packages = { ...drivers, connector: '入口包' };
@@ -240,7 +242,9 @@ function Audit({ filters, events }: Pick<Props, 'filters' | 'events'>) {
                             <div>
                                 <p>
                                     {event.actor}
-                                    {event.revision_id !== null && ' · 修订 ID ' + event.revision_id}
+                                    {event.original_revision_id !== null
+                                        ? ' · 恢复前修订 ID ' + event.original_revision_id
+                                        : event.revision_id !== null && ' · 修订 ID ' + event.revision_id}
                                     {event.generation !== null && ' · 目录代次 ' + event.generation}
                                 </p>
                                 {(event.from_snapshot_id || event.to_snapshot_id) && (

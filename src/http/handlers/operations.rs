@@ -29,6 +29,7 @@ struct Event {
     actor: String,
     reason: String,
     revision_id: Option<u64>,
+    original_revision_id: Option<u64>,
     from_snapshot_id: Option<u64>,
     to_snapshot_id: Option<u64>,
     path: Option<String>,
@@ -69,15 +70,16 @@ async fn audit(query: &Filters) -> laravel::Result<Vec<Event>> {
         return Err(laravel::abort(400));
     }
     db::query!(
-        "SELECT action,actor,reason,revision_id,from_snapshot_id,to_snapshot_id,path,generation,created_at FROM (
-            SELECT id,action,actor,reason,revision_id,from_snapshot_id,to_snapshot_id,details->>'path' AS path,generation,created_at FROM audit_events
+        "SELECT action,actor,reason,revision_id,original_revision_id,from_snapshot_id,to_snapshot_id,path,generation,created_at FROM (
+            SELECT id,action,actor,reason,revision_id,
+                (details->>'original_revision_id')::bigint AS original_revision_id,from_snapshot_id,to_snapshot_id,details->>'path' AS path,generation,created_at FROM audit_events
             UNION ALL
-            SELECT s.id,'submitted',u.name,'',s.revision_id,NULL,NULL,NULL,NULL::bigint,s.created_at
+            SELECT s.id,'submitted',u.name,'',s.revision_id,NULL,NULL,NULL,NULL,NULL::bigint,s.created_at
             FROM submission_events s JOIN users u ON u.id=s.actor_id
         ) audit WHERE ({from}::date IS NULL OR created_at::date>={from})
             AND ({to}::date IS NULL OR created_at::date<={to})
             AND strpos(lower(actor),lower({actor}))>0
-            AND ({revision}::bigint IS NULL OR revision_id={revision})
+            AND ({revision}::bigint IS NULL OR revision_id={revision} OR original_revision_id={revision})
         ORDER BY created_at DESC,id DESC,action"
     )
     .select_as()
