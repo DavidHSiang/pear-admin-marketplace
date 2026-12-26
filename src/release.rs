@@ -415,7 +415,8 @@ fn inspect_package(bytes: &[u8], connector: bool) -> Result<Plugin, String> {
     if root.as_deref() != Some(m.id.as_str()) {
         return Err(format!("顶层目录与 plugin.toml 的 id {} 不一致", m.id));
     }
-    if m.standalone != connector || (module_name(&m.id) == "marketplace") != connector {
+    // The v2.2.0 plugin init command also emits standalone = true for ordinary bundles.
+    if (connector && !m.standalone) || (module_name(&m.id) == "marketplace") != connector {
         return Err("plugin.toml 独立入口与普通插件不可混用".into());
     }
     let plugin = Plugin {
