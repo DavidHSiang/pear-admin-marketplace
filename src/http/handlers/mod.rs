@@ -3,6 +3,7 @@ pub mod developer;
 pub mod distribution;
 pub mod marketplace;
 pub mod operations;
+pub mod reviews;
 pub mod revisions;
 pub mod statistics;
 pub mod welcome;
