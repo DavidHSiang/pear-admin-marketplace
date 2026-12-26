@@ -1,8 +1,14 @@
 use app::{models::snapshot, release};
-use laravel::{Application, db, testing::MakesConsoleRequests};
+use laravel::{
+    Application,
+    config::database::{Database, Source},
+    db,
+    testing::MakesConsoleRequests,
+};
 use sha2::{Digest, Sha256};
 use std::process::Command;
 use std::{env, fs, path::PathBuf};
+use url::Url;
 
 fn official_archive() -> PathBuf {
     env::var_os("PEAR_MARKET_ARCHIVE")
@@ -50,8 +56,51 @@ async fn database_changes() -> String {
         .scalar::<String>().await.unwrap().unwrap()
 }
 
+fn child_database_url(app: &Application, database: &str) -> Url {
+    let config = app.config().section::<Database>();
+    let Source::Url(raw) = &config.connections[&config.default].source else {
+        panic!("试导入测试需要 PostgreSQL URL");
+    };
+    let mut uri = Url::parse(raw).expect("无效的测试数据库地址");
+    uri.set_path(database);
+    // PostgreSQL gives a dbname query option precedence over the path.
+    if uri.query_pairs().any(|(k, _)| k == "dbname") {
+        let options = uri
+            .query_pairs()
+            .into_owned()
+            .filter(|(k, _)| k != "dbname")
+            .collect::<Vec<_>>();
+        uri.set_query(None);
+        if !options.is_empty() {
+            uri.query_pairs_mut().extend_pairs(options);
+        }
+    }
+    uri
+}
+
+#[test]
+fn child_database_keeps_test_environment_connection_options() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = "postgres://tester@localhost/base?sslmode=require&sslrootcert=/tmp/cert.pem&dbname=base";
+    fs::write(dir.path().join(".env.testing"), format!("DATABASE_URL={source}\n")).unwrap();
+    let mut builder = app::configure().for_testing(dir.path());
+    if env::var_os("DATABASE_URL").is_some() {
+        builder = builder.with_env("DATABASE_URL", source);
+    }
+    let app = builder.create();
+    let url = child_database_url(&app, "base_2");
+    assert_eq!(url.path(), "/base_2");
+    assert_eq!(
+        url.query_pairs().into_owned().collect::<Vec<_>>(),
+        vec![
+            ("sslmode".to_owned(), "require".to_owned()),
+            ("sslrootcert".to_owned(), "/tmp/cert.pem".to_owned())
+        ]
+    );
+}
+
 #[laravel::test]
-async fn dry_run_reports_each_package_without_writing(_app: Application) {
+async fn dry_run_reports_each_package_without_writing(app: Application) {
     let dir = tempfile::tempdir().unwrap();
     let storage = dir.path().join("storage/app/marketplace");
     fs::create_dir_all(&storage).unwrap();
@@ -63,8 +112,7 @@ async fn dry_run_reports_each_package_without_writing(_app: Application) {
         .await
         .unwrap()
         .unwrap();
-    let url = env::var("DATABASE_URL").unwrap();
-    let (base, _) = url.rsplit_once('/').unwrap();
+    let url = child_database_url(&app, &database);
     for path in [&original, &invalid] {
         let before = database_changes().await;
         let result = Command::new(env!("CARGO_BIN_EXE_pear-admin-marketplace"))
@@ -74,7 +122,9 @@ async fn dry_run_reports_each_package_without_writing(_app: Application) {
                 "APP_KEY",
                 &release::sha256(dir.path().as_os_str().as_encoded_bytes())[..32],
             )
-            .env("DATABASE_URL", format!("{base}/{database}"))
+            .env("DATABASE_URL", url.as_str())
+            .env_remove("DB_WRITE_URL")
+            .env_remove("DB_READ_HOSTS")
             .env("MARKET_STORAGE", &storage)
             .arg("marketplace:import")
             .arg(path)
