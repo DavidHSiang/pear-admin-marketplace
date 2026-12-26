@@ -1,0 +1,126 @@
+.market.developer {
+    .stat-filters {
+        display: grid;
+        grid-template-columns: repeat(5, minmax(0, 1fr)) auto;
+        gap: 16px;
+        align-items: start;
+        .actions {
+            padding-top: 29px;
+        }
+        .field input {
+            text-align: start;
+        }
+    }
+    .stat-trend {
+        .panel-heading strong {
+            font-size: 32px;
+            font-variant-numeric: tabular-nums;
+        }
+        figure {
+            margin-top: 24px;
+        }
+        .trend-bars {
+            height: 144px;
+            display: flex;
+            align-items: flex-end;
+            justify-content: center;
+            gap: clamp(2px, 1vw, 12px);
+            border-bottom: 1px solid var(--line);
+            background: repeating-linear-gradient(
+                to bottom,
+                var(--line),
+                var(--line) 1px,
+                transparent 1px,
+                transparent 33.3333%
+            );
+        }
+        .trend-bars > div {
+            flex: 1;
+            max-width: 64px;
+            background: var(--accent);
+            border-radius: 4px 4px 0 0;
+        }
+        .trend-axis {
+            display: flex;
+            justify-content: space-between;
+            color: var(--quiet);
+            font-size: 14px;
+            padding-block: 8px;
+        }
+        .trend-axis span:only-child {
+            margin: auto;
+        }
+    }
+    .request-table {
+        width: 100%;
+        border-collapse: collapse;
+        font-variant-numeric: tabular-nums;
+        text-align: left;
+        font-size: 14px;
+        :is(th, td) {
+            padding: 12px 8px;
+            border-top: 1px solid var(--line);
+        }
+        th {
+            font-weight: 600;
+            color: var(--quiet);
+            background: var(--canvas);
+        }
+        :is(th, td):last-child {
+            text-align: right;
+        }
+    }
+    @media (width < 1150px) {
+        .stat-filters {
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+        }
+    }
+    @media (width < 720px) {
+        .stat-filters {
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+        .request-table {
+            display: block;
+            thead {
+                position: absolute;
+                width: 1px;
+                height: 1px;
+                overflow: hidden;
+                clip-path: inset(50%);
+            }
+            tbody {
+                display: block;
+            }
+            tr {
+                display: grid;
+                gap: 8px;
+                border-top: 1px solid var(--line);
+                padding: 12px 0;
+            }
+            td {
+                padding: 0;
+                display: grid;
+                grid-template-columns: 90px minmax(0, 1fr);
+                gap: 8px;
+                border: none;
+                text-align: right;
+            }
+            td::before {
+                content: attr(data-label);
+                color: var(--quiet);
+                text-align: left;
+            }
+            tr:last-of-type {
+                padding-bottom: 0;
+            }
+        }
+    }
+    @media (width < 480px) {
+        .stat-filters {
+            grid-template-columns: minmax(0, 1fr);
+        }
+        .stat-filters .actions {
+            padding-top: 0;
+        }
+    }
+}
