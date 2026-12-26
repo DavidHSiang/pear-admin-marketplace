@@ -14,7 +14,8 @@ async fn retained_drivers_are_copied_only_from_the_current_head(app: Application
     let _queue = queue::fake();
     let draft = Draft::create(&app).await?;
     let a = draft.upload(&app, "postgres", "", package("pg")).await?;
-    let b = draft.upload(&app, "mysql", "postgres", package("mysql")).await?;
+    let mysql = package("mysql");
+    let b = draft.upload(&app, "mysql", "postgres", mysql.clone()).await?;
     assert_eq!(revision::variants(b.id).await?.len(), 2);
     let c = draft
         .upload(&app, "sqlite", "postgres,mysql", package("sqlite"))
@@ -36,7 +37,7 @@ async fn retained_drivers_are_copied_only_from_the_current_head(app: Application
     }
     assert_eq!(PluginRevision::find_or_fail(a.id).await?.state, "superseded");
     let remove = app
-        .post(&draft.revisions())
+        .post(draft.revisions())
         .acting_as(&draft.user)
         .form([
             ("revision_id", replaced.id.to_string().as_str()),
@@ -44,18 +45,18 @@ async fn retained_drivers_are_copied_only_from_the_current_head(app: Application
             ("changelog", "仅保留一份"),
         ])
         .await;
-    remove.assert_redirect_to(&draft.workspace());
+    remove.assert_redirect_to(draft.workspace());
     let single = draft.head().await?;
     assert_eq!(single.state, "pending");
     let kept = revision::variants(single.id).await?;
     assert_eq!(kept.len(), 1);
     assert_eq!(kept[0].driver, "mysql");
-    assert_eq!(kept[0].sha256, release::sha256(&package("mysql")));
+    assert_eq!(kept[0].sha256, release::sha256(&mysql));
     let plugin_id = draft.plugin.id;
     db::query!("UPDATE plugins SET description='新版介绍' WHERE id={plugin_id}")
         .update()
         .await?;
-    app.post(&draft.revisions())
+    app.post(draft.revisions())
         .acting_as(&draft.user)
         .form([
             ("revision_id", single.id.to_string().as_str()),
@@ -63,7 +64,7 @@ async fn retained_drivers_are_copied_only_from_the_current_head(app: Application
             ("changelog", "改正文案"),
         ])
         .await
-        .assert_redirect_to(&draft.workspace());
+        .assert_redirect_to(draft.workspace());
     let corrected = draft.head().await?;
     assert_eq!(corrected.changelog, "改正文案");
     assert_eq!(corrected.variant_set_sha256, single.variant_set_sha256);
@@ -72,14 +73,14 @@ async fn retained_drivers_are_copied_only_from_the_current_head(app: Application
         PluginRevision::find_or_fail(single.id).await?.metadata.description,
         draft.plugin.description
     );
-    app.post(&draft.revisions())
+    app.post(draft.revisions())
         .acting_as(&draft.user)
         .form([
             ("revision_id", corrected.id.to_string().as_str()),
             ("changelog", "只存草稿"),
         ])
         .await
-        .assert_redirect_to(&draft.workspace());
+        .assert_redirect_to(draft.workspace());
     let empty = draft.head().await?;
     assert_eq!(empty.state, "draft");
     assert!(empty.next_dispatch_at.is_none());
@@ -91,24 +92,25 @@ async fn retained_drivers_are_copied_only_from_the_current_head(app: Application
 async fn invalid_inheritance_rolls_back_without_removing_other_files(app: Application) -> laravel::Result<()> {
     let _queue = queue::fake();
     let draft = Draft::create(&app).await?;
-    let head = draft.upload(&app, "sqlite", "", package("sqlite")).await?;
+    let original = package("sqlite");
+    let head = draft.upload(&app, "sqlite", "", original.clone()).await?;
     let id = head.id.to_string();
     let dir = snapshot::storage_root().join("quarantine");
     let old = revision::variants(head.id).await?.remove(0);
     for keep in ["sqlite", "sqlite,sqlite", "oracle", "mysql"] {
-        app.post(&draft.revisions())
+        app.post(draft.revisions())
             .acting_as(&draft.user)
             .form([("revision_id", id.as_str()), ("driver", "sqlite"), ("keep", keep)])
             .attach("package", Attachment::from_data(package("copy"), "copy.zip"))
             .await
             .assert_invalid(&["keep"]);
     }
-    app.post(&draft.revisions())
+    app.post(draft.revisions())
         .acting_as(&draft.user)
         .form([("revision_id", id.as_str()), ("private_key", old.private_key.as_str())])
         .await
         .assert_invalid(&["private_key"]);
-    app.post(&draft.revisions())
+    app.post(draft.revisions())
         .acting_as(&draft.user)
         .form([
             (
@@ -121,15 +123,12 @@ async fn invalid_inheritance_rolls_back_without_removing_other_files(app: Applic
         .assert_invalid(&["revision_id"]);
     assert_eq!(draft.head().await?.id, head.id);
     assert_eq!(fs::read_dir(&dir)?.count(), 1);
-    assert_eq!(
-        fs::read(revision::quarantine_path(&old.private_key)?)?,
-        package("sqlite")
-    );
+    assert_eq!(fs::read(revision::quarantine_path(&old.private_key)?)?, original);
     let revision_id = head.id;
     db::query!("UPDATE plugin_revisions SET state='submitted' WHERE id={revision_id}")
         .update()
         .await?;
-    app.post(&draft.revisions())
+    app.post(draft.revisions())
         .acting_as(&draft.user)
         .form([("revision_id", id.as_str()), ("driver", "sqlite")])
         .attach("package", Attachment::from_data(package("blocked"), "blocked.zip"))
@@ -142,7 +141,7 @@ async fn invalid_inheritance_rolls_back_without_removing_other_files(app: Applic
     db::query!("UPDATE plugin_revisions SET state='ready' WHERE id={revision_id}")
         .update()
         .await?;
-    app.post(&draft.revisions())
+    app.post(draft.revisions())
         .acting_as(&draft.user)
         .form([("revision_id", id.as_str())])
         .await
@@ -186,12 +185,43 @@ async fn package_and_multipart_limits_are_independent(app: Application) -> larav
 }
 
 #[laravel::test(app=isolated_storage)]
+async fn failed_revision_insert_cleans_only_the_newly_written_attachment(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let draft = Draft::create(&app).await?;
+    let first = draft.upload(&app, "sqlite", "", package("saved")).await?;
+    let id = first.id;
+    let file = revision::variants(id).await?.remove(0);
+    let path = revision::quarantine_path(&file.private_key)?;
+    // Reserve the next number without moving the head to force a unique violation after writing the upload.
+    db::query!(
+        "INSERT INTO plugin_revisions(version_id,revision_no,parent_revision_id,author_id,metadata,changelog,state,variant_set_sha256)
+         SELECT version_id,revision_no+1,id,author_id,metadata,changelog,'draft',variant_set_sha256
+         FROM plugin_revisions WHERE id={id}"
+    ).insert().await?;
+    app.post(draft.revisions())
+        .acting_as(&draft.user)
+        .form([
+            ("driver", "mysql"),
+            ("revision_id", &id.to_string()),
+            ("keep", "sqlite"),
+        ])
+        .attach("package", Attachment::from_data(package("conflict"), "db.zip"))
+        .await
+        .assert_internal_server_error();
+    assert_eq!(draft.head().await?.id, id);
+    assert_eq!(fs::read_dir(path.parent().unwrap())?.count(), 1);
+    assert_eq!(release::sha256(&fs::read(path)?), file.sha256);
+    app.assert_database_count("revision_variants", 1).await;
+    Ok(())
+}
+
+#[laravel::test(app=isolated_storage)]
 async fn quarantine_unavailable_leaves_the_previous_head_untouched(app: Application) -> laravel::Result<()> {
     let draft = Draft::create(&app).await?;
     let first = draft.head().await?;
     let blocked = snapshot::storage_root().join("quarantine");
     fs::write(&blocked, b"keep")?;
-    app.post(&draft.revisions())
+    app.post(draft.revisions())
         .acting_as(&draft.user)
         .form([("driver", "postgres"), ("revision_id", &first.id.to_string())])
         .attach("package", Attachment::from_data(package("test"), "db.zip"))

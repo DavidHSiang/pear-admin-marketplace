@@ -31,7 +31,7 @@ async fn submitting_twice_records_one_event_and_returning_preserves_history(app:
         app.post(&submit)
             .acting_as(&draft.user)
             .await
-            .assert_redirect_to(&draft.workspace());
+            .assert_redirect_to(draft.workspace());
     }
     let submitted = draft.head().await?;
     assert_eq!(submitted.state, "submitted");
@@ -60,12 +60,12 @@ async fn submitting_twice_records_one_event_and_returning_preserves_history(app:
         .acting_as(&draft.user)
         .await
         .assert_invalid(&["revision_id"]);
-    app.post(&format!("{}/{}/submissions", draft.revisions(), revised.id))
+    app.post(format!("{}/{}/submissions", draft.revisions(), revised.id))
         .acting_as(&draft.user)
         .await
-        .assert_redirect_to(&draft.workspace());
+        .assert_redirect_to(draft.workspace());
     app.assert_database_count("submission_events", 2).await;
-    app.get(&draft.workspace())
+    app.get(draft.workspace())
         .acting_as(&draft.user)
         .await
         .assert_inertia()
@@ -102,14 +102,14 @@ async fn submission_requires_an_owned_current_complete_verified_set(app: Applica
     let other = Plugin::factory().for_(Plugin::owner, &draft.user).create().await?;
     let submit = format!("{}/{id}/submissions", draft.revisions());
     app.post(&submit).acting_as(&stranger).await.assert_not_found();
-    app.post(&format!(
+    app.post(format!(
         "/developer/plugins/{}/versions/{version}/revisions/{id}/submissions",
         other.id
     ))
     .acting_as(&draft.user)
     .await
     .assert_not_found();
-    app.post(&format!("{}/99999999/submissions", draft.revisions()))
+    app.post(format!("{}/99999999/submissions", draft.revisions()))
         .acting_as(&draft.user)
         .await
         .assert_not_found();
@@ -191,7 +191,7 @@ async fn only_the_owner_can_restart_an_interrupted_head_once(app: Application) -
     app.post(&retry)
         .acting_as(&draft.user)
         .await
-        .assert_redirect_to(&draft.workspace());
+        .assert_redirect_to(draft.workspace());
     app.post(&retry)
         .acting_as(&draft.user)
         .await

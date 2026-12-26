@@ -223,12 +223,10 @@ fn quarantine(driver: String, package: UploadedFile, notes: String) -> laravel::
     let saved = (|| -> laravel::Result<_> {
         let (size, sha256) = copy_package(File::open(package.path())?, &mut dest)?;
         dest.sync_all()?;
-        if size != package.size()
-            || !path.symlink_metadata()?.is_file()
-            || copy_package(File::open(&path)?, std::io::sink())? != (size, sha256.clone())
-        {
-            return Err(Error::msg("私有附件回读校验失败"));
+        if size != package.size() {
+            return Err(Error::msg("插件包读取不完整"));
         }
+        verify_saved(&path, size, &sha256)?;
         Ok(UploadedVariant {
             driver,
             private_key,
@@ -241,6 +239,17 @@ fn quarantine(driver: String, package: UploadedFile, notes: String) -> laravel::
         let _ = fs::remove_file(path);
     }
     saved
+}
+
+fn verify_saved(path: &Path, size: u64, sha256: &str) -> laravel::Result<()> {
+    if !path.symlink_metadata()?.is_file() {
+        return Err(Error::msg("私有附件必须是普通文件"));
+    }
+    let (actual_size, digest) = copy_package(File::open(path)?, std::io::sink())?;
+    if actual_size != size || digest != sha256 {
+        return Err(Error::msg("私有附件回读校验失败"));
+    }
+    Ok(())
 }
 
 fn check_capacity(dir: &Path, size: u64) -> laravel::Result<()> {
@@ -290,5 +299,30 @@ async fn discard_unreferenced(key: &str) {
         && let Ok(path) = revision::quarantine_path(key)
     {
         let _ = tokio::fs::remove_file(path).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changed_truncated_or_missing_readback_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("upload");
+        let digest = crate::release::sha256(b"data");
+        assert!(verify_saved(&path, 4, &digest).is_err());
+        for bytes in ["d", "date"] {
+            fs::write(&path, bytes).unwrap();
+            assert!(verify_saved(&path, 4, &digest).is_err());
+        }
+        fs::write(&path, b"data").unwrap();
+        verify_saved(&path, 4, &digest).unwrap();
+    }
+
+    #[test]
+    fn a_short_write_never_produces_a_digest() {
+        let mut target = [0u8; 3];
+        assert!(copy_package(&b"data"[..], &mut target[..]).is_err());
     }
 }

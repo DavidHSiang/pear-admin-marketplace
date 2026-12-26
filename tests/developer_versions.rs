@@ -7,8 +7,22 @@ mod submissions;
 #[path = "developer/variants.rs"]
 mod variants;
 
-use app::models::User;
-use laravel::testing::prelude::*;
+use std::{
+    fs,
+    io::{Cursor, Write},
+};
+
+use app::{
+    jobs::ValidateRevision,
+    models::{
+        Plugin, User,
+        revision::{self, PluginRevision, PluginVersion},
+        snapshot,
+    },
+    release,
+};
+use laravel::{http::client::Attachment, queue, testing::prelude::*};
+use zip::{ZipWriter, write::SimpleFileOptions};
 
 fn isolated_storage() -> Application {
     let dir = tempfile::tempdir().unwrap();
@@ -35,22 +49,6 @@ async fn versions_require_verified_authors(app: Application) -> laravel::Result<
     Ok(())
 }
 
-use app::{
-    jobs::ValidateRevision,
-    models::{
-        Plugin,
-        revision::{self, PluginRevision, PluginVersion},
-        snapshot,
-    },
-    release,
-};
-use laravel::{http::client::Attachment, queue};
-use std::{
-    fs,
-    io::{Cursor, Write},
-};
-use zip::{ZipWriter, write::SimpleFileOptions};
-
 fn package(content: &str) -> Vec<u8> {
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
     zip.start_file("sample/src/mod.rs", SimpleFileOptions::default())
@@ -70,7 +68,7 @@ impl Draft {
         let user = User::factory().create().await?;
         let plugin = Plugin::factory().for_(Plugin::owner, &user).create().await?;
         let path = format!("/developer/plugins/{}", plugin.id);
-        app.post(&format!("{path}/versions"))
+        app.post(format!("{path}/versions"))
             .acting_as(&user)
             .form([("version", "1.0"), ("changelog", "首次提交")])
             .await
@@ -106,7 +104,7 @@ impl Draft {
         data: Vec<u8>,
     ) -> laravel::Result<PluginRevision> {
         let head = self.head().await?;
-        app.post(&self.revisions())
+        app.post(self.revisions())
             .acting_as(&self.user)
             .attach("package", Attachment::from_data(data, "../../unsafe.zip"))
             .form([
@@ -117,7 +115,7 @@ impl Draft {
                 ("changelog", "支持数据库"),
             ])
             .await
-            .assert_redirect_to(&self.workspace());
+            .assert_redirect_to(self.workspace());
         self.head().await
     }
 }
@@ -153,7 +151,7 @@ async fn one_package_creates_a_private_revision_and_preserves_the_draft(app: App
             && job.dispatch_generation == 1
             && job.variant_set_sha256 == second.variant_set_sha256
     });
-    let screen = app.get(&draft.workspace()).acting_as(&draft.user).await;
+    let screen = app.get(draft.workspace()).acting_as(&draft.user).await;
     screen
         .assert_ok()
         .assert_inertia()
@@ -164,7 +162,7 @@ async fn one_package_creates_a_private_revision_and_preserves_the_draft(app: App
     for secret in [&file.private_key, "unsafe.zip", "quarantine", "private module"] {
         assert!(!screen.text().contains(secret));
     }
-    app.get(&format!("/marketplace/packages/sqlite/{}.zip", file.private_key))
+    app.get(format!("/marketplace/packages/sqlite/{}.zip", file.private_key))
         .await
         .assert_not_found();
     app.assert_database_empty("packages").await;
@@ -183,11 +181,11 @@ async fn version_and_upload_validation_preserve_ownership(app: Application) -> l
         .form([("version", "")])
         .await
         .assert_not_found();
-    app.post(&draft.revisions())
+    app.post(draft.revisions())
         .acting_as(&stranger)
         .await
         .assert_not_found();
-    app.post(&format!(
+    app.post(format!(
         "/developer/plugins/{}/versions/{}/revisions",
         other.id, draft.version.id
     ))
@@ -203,14 +201,14 @@ async fn version_and_upload_validation_preserve_ownership(app: Application) -> l
     }
     let id = draft.version.head_revision_id.unwrap().to_string();
     for (driver, bytes, key) in [("sqlite", vec![], "package"), ("unknown", package("bad"), "driver")] {
-        app.post(&draft.revisions())
+        app.post(draft.revisions())
             .acting_as(&draft.user)
             .attach("package", Attachment::from_data(bytes, "bundle.zip"))
             .form([("revision_id", id.as_str()), ("driver", driver)])
             .await
             .assert_invalid(&[key]);
     }
-    app.post(&draft.revisions())
+    app.post(draft.revisions())
         .acting_as(&draft.user)
         .attach("package", Attachment::from_data(package("one"), "one.zip"))
         .attach("hidden", Attachment::from_data(package("two"), "two.zip"))
