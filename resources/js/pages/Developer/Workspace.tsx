@@ -4,15 +4,19 @@ import { DeveloperShell, Logout } from '@/components/developer/DeveloperShell';
 import { PluginForm, PluginProfile, type Plugin, type PluginSummary } from '@/components/developer/PluginProfile';
 import { Icon, PluginIcon } from '@/components/marketplace/Icons';
 
+import { Versions } from '@/components/developer/Versions';
+import type { Version } from '@/types/revision';
+
 const roles = { developer: '开发者', reviewer: '审核人', operator: '运营' };
 type WorkspaceProps = {
     user: { id: number; name: string; email: string; role: keyof typeof roles };
     plugins: PluginSummary[];
     plugin: Plugin | null;
     status: string | null;
+    versions?: Version[];
 };
 
-export default function Workspace({ user, plugins, plugin, status }: WorkspaceProps) {
+export default function Workspace({ user, plugins, plugin, status, versions = [] }: WorkspaceProps) {
     const [editor, setEditor] = useState<'create' | 'edit' | null>(null);
     const active = editor === 'create' ? null : plugin;
     const showList = !editor && !active;
@@ -69,7 +73,10 @@ export default function Workspace({ user, plugins, plugin, status }: WorkspacePr
                     {editor ? (
                         <PluginForm key={editor} plugin={active} close={() => setEditor(null)} />
                     ) : active ? (
-                        <PluginProfile plugin={active} edit={() => openEditor('edit')} />
+                        <>
+                            <PluginProfile plugin={active} edit={() => openEditor('edit')} />
+                            <Versions key={active.id} pluginId={active.id} versions={versions} />
+                        </>
                     ) : (
                         <section className="dev-panel welcome-panel">
                             <Icon name="plug" />

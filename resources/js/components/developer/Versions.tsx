@@ -1,0 +1,130 @@
+import { Form } from '@inertiajs/react';
+import { useState } from 'react';
+import { states, type Version } from '@/types/revision';
+import { focusError, Notice } from './DeveloperShell';
+import { RevisionHistory, RevisionMeta } from './RevisionSummary';
+import { RevisionEditor } from './RevisionEditor';
+
+function CreateVersion({ path, cancel, saved }: { path: string; cancel: () => void; saved: () => void }) {
+    return (
+        <Form
+            className="field-stack"
+            action={path}
+            method="post"
+            disableWhileProcessing
+            onError={focusError}
+            onSuccess={saved}
+            options={{ preserveScroll: true }}
+        >
+            {({ errors, processing }) => (
+                <>
+                    <div className="field">
+                        <label htmlFor="version">版本号</label>
+                        <input
+                            name="version"
+                            id="version"
+                            maxLength={128}
+                            spellCheck="false"
+                            required
+                            aria-invalid={!!errors.version}
+                        />
+                        <small>请与 plugin.toml 中的版本号一致，保存后不可修改。</small>
+                        <Notice>{errors.version}</Notice>
+                    </div>
+                    <div className="field">
+                        <label htmlFor="changelog">更新说明</label>
+                        <textarea
+                            name="changelog"
+                            id="changelog"
+                            maxLength={10000}
+                            rows={3}
+                            aria-invalid={!!errors.changelog}
+                        />
+                        <Notice>{errors.changelog}</Notice>
+                    </div>
+                    <div className="actions">
+                        <button type="submit" className="primary" disabled={processing}>
+                            保存版本
+                        </button>
+                        <button type="button" onClick={cancel}>
+                            取消
+                        </button>
+                    </div>
+                </>
+            )}
+        </Form>
+    );
+}
+
+export function Versions({ pluginId, versions }: { pluginId: number; versions: Version[] }) {
+    const [creating, setCreating] = useState(false);
+    const [selected, setSelected] = useState<number>();
+    const current = versions.find((version) => version.id === selected) ?? versions[0];
+    const head = current?.revisions.find((revision) => revision.id === current.head_revision_id);
+    const path = '/developer/plugins/' + pluginId + '/versions';
+    const canEdit =
+        head &&
+        !current.published_revision_id &&
+        ['draft', 'pending', 'ready', 'invalid', 'interrupted', 'returned'].includes(head.state);
+    function create() {
+        setCreating(true);
+        requestAnimationFrame(() => document.getElementById('version')?.focus());
+    }
+    return (
+        <>
+            <section className="dev-panel versions">
+                <div className="panel-heading">
+                    <h2>{creating ? '新建版本' : '插件版本'}</h2>
+                    {!creating && (
+                        <button type="button" className={current ? 'secondary' : 'primary'} onClick={create}>
+                            新建版本
+                        </button>
+                    )}
+                </div>
+                {creating ? (
+                    <CreateVersion
+                        path={path}
+                        cancel={() => setCreating(false)}
+                        saved={() => {
+                            setSelected(undefined);
+                            setCreating(false);
+                        }}
+                    />
+                ) : current && head ? (
+                    <>
+                        <div className="version-line">
+                            <select
+                                aria-label="选择版本"
+                                value={current.id}
+                                onChange={(event) => setSelected(Number(event.target.value))}
+                            >
+                                {versions.map((v) => (
+                                    <option key={v.id} value={v.id}>
+                                        {v.version}
+                                    </option>
+                                ))}
+                            </select>
+                            <span>修订 {head.revision_no}</span>
+                            <strong aria-live="polite" className={'state ' + head.state}>
+                                {states[head.state]}
+                            </strong>
+                        </div>
+                        <RevisionMeta revision={head} />
+                        {canEdit ? (
+                            <RevisionEditor
+                                key={current.id}
+                                head={head}
+                                path={path + '/' + current.id + '/revisions'}
+                            />
+                        ) : (
+                            <p className="long-copy">{head.changelog || '未填写更新说明'}</p>
+                        )}
+                    </>
+                ) : (
+                    <p className="hint">还没有版本。先保存版本号，再按项目数据库上传插件包。</p>
+                )}
+            </section>
+            {!creating && current && <RevisionHistory revisions={current.revisions} />}
+        </>
+    );
+}
