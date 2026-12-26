@@ -85,6 +85,33 @@ fn intact(submission: &RevisionHistory) -> bool {
         && revision.variant_set_sha256 == revision::variant_set_sha256(&submission.variants)
 }
 
+async fn destinations_available(tx: &mut db::Transaction<'_>, plugin: &release::Plugin) -> laravel::Result<bool> {
+    let key = &plugin.id;
+    let version = &plugin.version;
+    for (driver, file) in &plugin.downloads {
+        let path = &file.file;
+        let hash = &file.sha256;
+        let size = file.size as i64;
+        let conflict = db::query!(
+            tx,
+            "SELECT EXISTS (
+            SELECT 1 FROM packages p LEFT JOIN package_identities i ON i.package_id=p.id
+            WHERE p.path={path} AND (
+                p.sha256<>{hash} OR p.size<>{size}
+                OR i.plugin_key IS DISTINCT FROM {key} OR i.version IS DISTINCT FROM {version}
+                OR i.driver IS DISTINCT FROM {driver}
+            )
+        )"
+        )
+        .scalar::<bool>()
+        .await?;
+        if conflict != Some(false) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 async fn prepare(
     base: &Active,
     item: &Item,
@@ -145,9 +172,18 @@ async fn prepare(
             .await?
             .ok_or_else(|| laravel::Error::msg("缺少当前快照"))?;
         snapshot::verify_registration(tx, &active).await?;
-        snapshot::ensure_enabled(tx, &parsed).await
+        snapshot::ensure_enabled(tx, &parsed).await?;
+        let candidate = parsed
+            .plugins
+            .iter()
+            .find(|p| p.id == item.plugin_key)
+            .ok_or_else(|| laravel::Error::msg("缺少候选插件"))?;
+        destinations_available(tx, candidate).await
     })
     .await;
+    if matches!(eligible, Ok(false)) {
+        return Err("候选包路径已绑定不同内容或插件身份，请重新送审。".into());
+    }
     if eligible.is_err() {
         return Err("目录或包登记已变化、包已撤回或禁用记录不可用，请重新预览。".into());
     }

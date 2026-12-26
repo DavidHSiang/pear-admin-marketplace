@@ -446,9 +446,19 @@ async fn a_tampered_or_conflicting_package_never_becomes_downloadable(app: Appli
     std::fs::write(&private, good)?;
     let path = format!("packages/sqlite/{}-{}.zip", author.plugin.plugin_key, file.sha256);
     let wrong = "0".repeat(64);
-    db::query!("INSERT INTO packages(path,sha256,size) VALUES({path},{wrong},1)")
-        .insert()
-        .await?;
+    let package_id = db::query!("INSERT INTO packages(path,sha256,size) VALUES({path},{wrong},1) RETURNING id")
+        .scalar::<u64>()
+        .await?
+        .unwrap();
+    app.get(format!("/reviews/{id}"))
+        .acting_as(&reviewer)
+        .await
+        .assert_inertia()
+        .equals("detail.preview.catalog_sha256", json!(null))
+        .equals(
+            "detail.preview.issues.0",
+            "候选包路径已绑定不同内容或插件身份，请重新送审。",
+        );
     app.post(&url)
         .acting_as(&reviewer)
         .json(form)
@@ -456,6 +466,26 @@ async fn a_tampered_or_conflicting_package_never_becomes_downloadable(app: Appli
         .assert_invalid(&["preview"]);
     app.get(format!("/marketplace/{path}")).await.assert_not_found();
     app.assert_database_count("package_identities", 31).await;
+    let hash = &file.sha256;
+    let size = file.size;
+    db::query!("UPDATE packages SET sha256={hash},size={size} WHERE id={package_id}")
+        .update()
+        .await?;
+    db::query!(
+        "INSERT INTO package_identities(package_id,plugin_key,version,driver)
+        VALUES ({package_id},'unrelated','1.0','sqlite')"
+    )
+    .insert()
+    .await?;
+    app.get(format!("/reviews/{id}"))
+        .acting_as(&reviewer)
+        .await
+        .assert_inertia()
+        .equals("detail.preview.catalog_sha256", json!(null))
+        .equals(
+            "detail.preview.issues.0",
+            "候选包路径已绑定不同内容或插件身份，请重新送审。",
+        );
     app.assert_database_count("snapshots", 1).await;
     app.assert_database_count("audit_events", 1).await;
     app.assert_database_has("plugin_revisions", json!({"id":id,"state":"submitted"}))
