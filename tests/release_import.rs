@@ -251,6 +251,7 @@ async fn late_path_conflict_rolls_back_new_rows_and_keeps_the_old_pointer(_app: 
     let release = release::verify(official_archive()).unwrap();
     let path = release.packages().keys().last().unwrap().as_str();
     let hash = "0".repeat(64);
+    db::transaction(async |tx| app::models::withdrawal::initialize(tx).await).await?;
     let catalog = "old";
     let old_id = db::query!("INSERT INTO snapshots(catalog_sha256,catalog) VALUES ({hash},{catalog}) RETURNING id")
         .scalar::<u64>()
@@ -266,6 +267,12 @@ async fn late_path_conflict_rolls_back_new_rows_and_keeps_the_old_pointer(_app: 
     db::query!("INSERT INTO snapshot_packages(snapshot_id,package_id) VALUES ({old_id},{package})")
         .insert()
         .await?;
+    db::query!(
+        "INSERT INTO package_identities(package_id,plugin_key,version,driver)
+        VALUES ({package},'example','1.0','sqlite')"
+    )
+    .insert()
+    .await?;
     let old = snapshot::blob_path(&hash)?;
     fs::create_dir_all(old.parent().unwrap())?;
     fs::write(&old, b"old")?;

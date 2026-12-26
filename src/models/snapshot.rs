@@ -6,6 +6,7 @@ use std::{
 
 use laravel::{Error, config::Section, db, model::model};
 
+use super::review::{self, Audit};
 use crate::release::{self, VerifiedRelease};
 
 #[derive(Clone, Section)]
@@ -39,9 +40,8 @@ pub async fn current() -> laravel::Result<Option<Snapshot>> {
 pub async fn package(path: &str) -> laravel::Result<Option<Package>> {
     db::query!(
         "SELECT p.* FROM packages p
-        JOIN snapshot_packages sp ON sp.package_id=p.id
-        JOIN current_snapshot c ON c.snapshot_id=sp.snapshot_id
-        WHERE c.id=1 AND p.path={path}"
+        JOIN package_identities i ON i.package_id=p.id
+        WHERE p.path={path}"
     )
     .select_one_as()
     .await
@@ -72,14 +72,16 @@ pub fn blob_path(sha256: &str) -> laravel::Result<PathBuf> {
 
 pub async fn activate(release: &VerifiedRelease) -> laravel::Result<u64> {
     let catalog = std::str::from_utf8(release.catalog_bytes())?;
-    let mut packages = Vec::with_capacity(release.packages().len());
     for (path, bytes) in release.packages() {
         let hash = release::sha256(bytes);
         store_blob(&hash, bytes).map_err(|e| Error::msg(format!("{path} 存储核验失败，{e}")))?;
-        packages.push((path, hash, bytes.len() as i64));
     }
     db::transaction(async |tx| {
         let previous = lock_current(tx).await?;
+        if previous.is_none() {
+            super::withdrawal::initialize(tx).await?;
+        }
+        ensure_enabled(tx, release.catalog()).await?;
         let archive_hash = release::ARCHIVE_SHA256;
         let catalog_hash = release::CATALOG_SHA256;
         let snapshot = db::query!(tx, "SELECT * FROM snapshots WHERE archive_sha256={archive_hash}")
@@ -100,19 +102,30 @@ pub async fn activate(release: &VerifiedRelease) -> laravel::Result<u64> {
             .await?
             .ok_or_else(|| Error::msg("未能创建快照"))?
         };
-        for (path, hash, size) in &packages {
-            bind_package(tx, id, path, hash, *size).await?;
-        }
+        bind_catalog(tx, id, release.catalog(), None).await?;
         let count = db::query!(tx, "SELECT count(*) FROM snapshot_packages WHERE snapshot_id={id}")
             .scalar::<i64>()
             .await?;
-        if count != Some(packages.len() as i64) {
+        if count != Some(release.packages().len() as i64) {
             return Err(Error::msg("快照包关联数量异常"));
         }
         if previous != Some(id) {
-            db::query!(tx, "UPDATE current_snapshot SET snapshot_id={id} WHERE id=1")
-                .update()
-                .await?;
+            let generation = switch(tx, id).await?;
+            review::record(
+                tx,
+                Audit {
+                    actor_id: None,
+                    actor: "marketplace:import".into(),
+                    action: "activated".into(),
+                    reason: "激活正式归档".into(),
+                    revision_id: None,
+                    from_snapshot_id: previous,
+                    to_snapshot_id: Some(id),
+                    generation,
+                    details: serde_json::json!({"archive_sha256":archive_hash,"catalog_sha256":catalog_hash}),
+                },
+            )
+            .await?;
         }
         Ok(id)
     })
@@ -120,7 +133,7 @@ pub async fn activate(release: &VerifiedRelease) -> laravel::Result<u64> {
 }
 
 // The unique slot serializes the first import as well as later switches.
-pub(crate) async fn lock_current(tx: &mut db::Transaction<'_>) -> laravel::Result<Option<u64>> {
+pub async fn lock_current(tx: &mut db::Transaction<'_>) -> laravel::Result<Option<u64>> {
     db::query!(tx, "INSERT INTO current_snapshot(id) VALUES (1) ON CONFLICT DO NOTHING")
         .insert()
         .await?;
@@ -130,13 +143,129 @@ pub(crate) async fn lock_current(tx: &mut db::Transaction<'_>) -> laravel::Resul
         .ok_or_else(|| Error::msg("当前快照指针缺失"))
 }
 
-pub(crate) async fn bind_package(
+pub async fn generation(tx: &mut db::Transaction<'_>) -> laravel::Result<u64> {
+    db::query!(tx, "SELECT generation FROM current_snapshot WHERE id=1")
+        .scalar::<u64>()
+        .await?
+        .ok_or_else(|| Error::msg("当前快照指针缺失"))
+}
+
+pub async fn switch(tx: &mut db::Transaction<'_>, id: u64) -> laravel::Result<u64> {
+    db::query!(
+        tx,
+        "UPDATE current_snapshot SET snapshot_id={id}, generation=generation+1 WHERE id=1 RETURNING generation"
+    )
+    .scalar::<u64>()
+    .await?
+    .ok_or_else(|| Error::msg("当前快照指针缺失"))
+}
+
+struct Identity<'a> {
+    plugin_key: &'a str,
+    version: &'a str,
+    driver: &'a str,
+    file: &'a release::Download,
+}
+
+fn identities(catalog: &release::Catalog) -> impl Iterator<Item = Identity<'_>> {
+    let plugins = catalog.plugins.iter().flat_map(|plugin| {
+        plugin.downloads.iter().map(move |(driver, file)| Identity {
+            plugin_key: &plugin.id,
+            version: &plugin.version,
+            driver,
+            file,
+        })
+    });
+    plugins.chain(catalog.connector.iter().map(|entry| Identity {
+        plugin_key: &entry.id,
+        version: &entry.version,
+        driver: "connector",
+        file: &entry.download,
+    }))
+}
+
+pub async fn ensure_enabled(tx: &mut db::Transaction<'_>, catalog: &release::Catalog) -> laravel::Result<()> {
+    super::withdrawal::verify(tx).await?;
+    let files = db::Json(identities(catalog).map(|identity| identity.file).collect::<Vec<_>>());
+    let disabled = db::query!(
+        tx,
+        "SELECT EXISTS (
+        SELECT 1 FROM jsonb_to_recordset({files}::jsonb) AS d(file text,sha256 text)
+        WHERE EXISTS (SELECT 1 FROM disabled_paths p WHERE p.path=d.file)
+        OR EXISTS (SELECT 1 FROM disabled_hashes h WHERE h.sha256=lower(d.sha256))
+    )"
+    )
+    .scalar::<bool>()
+    .await?;
+    if disabled != Some(false) {
+        return Err(Error::msg("目录中含已撤回的包路径或摘要"));
+    }
+    Ok(())
+}
+
+pub async fn write_catalog(
+    tx: &mut db::Transaction<'_>,
+    catalog: &str,
+    revision_id: Option<u64>,
+) -> laravel::Result<u64> {
+    let parsed = release::validate_catalog(catalog.as_bytes()).map_err(Error::msg)?;
+    ensure_enabled(tx, &parsed).await?;
+    let digest = release::sha256(catalog.as_bytes());
+    let id = db::query!(
+        tx,
+        "INSERT INTO snapshots(catalog_sha256,catalog) VALUES ({digest},{catalog}) RETURNING id"
+    )
+    .scalar::<u64>()
+    .await?
+    .ok_or_else(|| Error::msg("未能创建快照"))?;
+    bind_catalog(tx, id, &parsed, revision_id).await?;
+    Ok(id)
+}
+
+async fn bind_catalog(
+    tx: &mut db::Transaction<'_>,
+    snapshot_id: u64,
+    catalog: &release::Catalog,
+    revision_id: Option<u64>,
+) -> laravel::Result<()> {
+    for Identity {
+        plugin_key,
+        version,
+        driver,
+        file,
+    } in identities(catalog)
+    {
+        let hash = file.sha256.to_ascii_lowercase();
+        let package_id = bind_package(tx, snapshot_id, &file.file, &hash, file.size as i64).await?;
+        db::query!(
+            tx,
+            "INSERT INTO package_identities(package_id,plugin_key,version,driver,revision_id)
+          VALUES ({package_id},{plugin_key},{version},{driver},{revision_id}) ON CONFLICT(package_id) DO NOTHING"
+        )
+        .insert()
+        .await?;
+        if db::query!(
+            tx,
+            "SELECT package_id FROM package_identities WHERE package_id={package_id}
+            AND plugin_key={plugin_key} AND version={version} AND driver={driver}"
+        )
+        .scalar::<u64>()
+        .await?
+        .is_none()
+        {
+            return Err(Error::msg("包身份已绑定到其他插件、版本或驱动"));
+        }
+    }
+    Ok(())
+}
+
+async fn bind_package(
     tx: &mut db::Transaction<'_>,
     snapshot_id: u64,
     path: &str,
     sha256: &str,
     size: i64,
-) -> laravel::Result<()> {
+) -> laravel::Result<u64> {
     db::query!(
         tx,
         "INSERT INTO packages(path,sha256,size) VALUES ({path},{sha256},{size}) ON CONFLICT(path) DO NOTHING"
@@ -157,7 +286,7 @@ pub(crate) async fn bind_package(
     )
     .insert()
     .await?;
-    Ok(())
+    Ok(package_id)
 }
 
 pub(crate) fn store_blob(sha256: &str, bytes: &[u8]) -> laravel::Result<()> {

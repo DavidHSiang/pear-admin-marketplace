@@ -1,7 +1,10 @@
+pub mod downloads;
 mod plugin;
+pub mod review;
 pub mod revision;
 pub mod snapshot;
 mod user;
+pub mod withdrawal;
 
 pub use plugin::{Plugin, PluginFactory, PluginPolicy};
 pub use user::{User, UserFactory};
