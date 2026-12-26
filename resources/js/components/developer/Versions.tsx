@@ -1,5 +1,5 @@
 import { Form, router } from '@inertiajs/react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { states, type Version } from '@/types/revision';
 import { focusError, Notice } from './DeveloperShell';
 import { RevisionHistory, RevisionMeta, RevisionContents } from './RevisionSummary';
@@ -57,12 +57,77 @@ function CreateVersion({ path, cancel, saved }: { path: string; cancel: () => vo
     );
 }
 
+function useRevisionStatus(revisionId: number | undefined, pending: boolean) {
+    const [busy, setProcessing] = useState(false);
+    const [failed, setFailed] = useState<number>();
+    const cancelPoll = useRef<VoidFunction | undefined>(undefined);
+
+    function setBusy(next: boolean) {
+        if (next) cancelPoll.current?.();
+        setProcessing(next);
+    }
+
+    useEffect(() => {
+        if (!pending || busy || !revisionId) return;
+        const failure = () => {
+            setFailed(revisionId);
+            return false;
+        };
+        const poll = router.poll(
+            2500,
+            {
+                only: ['versions'],
+                showProgress: false,
+                onCancelToken: (token) => {
+                    cancelPoll.current = token.cancel;
+                },
+                onSuccess: () => setFailed(undefined),
+                onNetworkError: failure,
+                onHttpException: failure,
+            },
+            { autoStart: document.hasFocus(), background: 'pause', mode: 'rest' },
+        );
+        function pause() {
+            poll.stop();
+            cancelPoll.current?.();
+        }
+        window.addEventListener('blur', pause);
+        window.addEventListener('focus', poll.start);
+        return () => {
+            window.removeEventListener('blur', pause);
+            window.removeEventListener('focus', poll.start);
+            poll.destroy();
+            cancelPoll.current?.();
+            cancelPoll.current = undefined;
+        };
+    }, [revisionId, pending, busy]);
+
+    function refresh() {
+        const failure = () => {
+            setFailed(revisionId);
+            return false;
+        };
+        router.reload({
+            only: ['versions'],
+            onStart: () => setBusy(true),
+            onFinish: () => setBusy(false),
+            onSuccess: () => setFailed(undefined),
+            onNetworkError: failure,
+            onHttpException: failure,
+        });
+    }
+    return { busy, setBusy, refresh, refreshFailed: !!revisionId && failed === revisionId };
+}
+
 export function Versions({ pluginId, versions }: { pluginId: number; versions: Version[] }) {
-    const [busy, setBusy] = useState(false);
     const [creating, setCreating] = useState(false);
     const [selected, setSelected] = useState<number>();
     const current = versions.find((version) => version.id === selected) ?? versions[0];
     const head = current?.revisions.find((revision) => revision.id === current.head_revision_id);
+    const { busy, setBusy, refresh, refreshFailed } = useRevisionStatus(
+        head?.id,
+        !creating && head?.state === 'pending',
+    );
     const path = '/developer/plugins/' + pluginId + '/versions';
     const canEdit =
         head &&
@@ -116,10 +181,11 @@ export function Versions({ pluginId, versions }: { pluginId: number; versions: V
                             <strong aria-live="polite" className={'state ' + head.state}>
                                 {states[head.state]}
                             </strong>
-                            <button type="button" disabled={busy} onClick={() => router.reload({ only: ['versions'] })}>
+                            <button type="button" disabled={busy} onClick={refresh}>
                                 刷新状态
                             </button>
                         </div>
+                        {refreshFailed && <Notice>未能读取最新状态，请稍后刷新。</Notice>}
                         <ValidationReport report={head.validation_report} />
                         <RevisionMeta revision={head} />
                         {canEdit ? (
