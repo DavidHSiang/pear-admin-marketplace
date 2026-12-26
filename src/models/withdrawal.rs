@@ -23,7 +23,7 @@ struct DisableStorage {
     root: String,
 }
 
-fn directory() -> laravel::Result<PathBuf> {
+pub(crate) fn directory() -> laravel::Result<PathBuf> {
     let root = laravel::config().section::<DisableStorage>().root.clone();
     if root.is_empty() {
         if laravel::config().app.env.as_str() == "testing" {
@@ -281,6 +281,10 @@ async fn registered(tx: &mut db::Transaction<'_>) -> laravel::Result<Vec<Entry>>
     Ok(entries)
 }
 
+pub(crate) async fn journal_sequence() -> laravel::Result<u64> {
+    Ok(task::spawn_blocking(trusted_entries).await??.len() as u64)
+}
+
 pub async fn verify(tx: &mut db::Transaction<'_>) -> laravel::Result<()> {
     let trusted = task::spawn_blocking(trusted_entries).await??;
     if registered(tx).await? != trusted {
@@ -316,6 +320,35 @@ async fn register(tx: &mut db::Transaction<'_>, entry: &Entry) -> laravel::Resul
     Ok(())
 }
 
+async fn replay_audit(tx: &mut db::Transaction<'_>, entry: &Entry) -> laravel::Result<()> {
+    let record = &entry.payload;
+    let revision_id = record.revision_id;
+    let generation = record.generation;
+    let actor = &record.actor;
+    let reason = &record.reason;
+    let action = match record.mode.as_str() {
+        "delist" => "delisted",
+        "withdraw" => "withdrawn",
+        _ => return Err(Error::msg("禁用记录操作无效")),
+    };
+    let at: laravel::time::Timestamp = record.at.parse()?;
+    let sequence = entry.sequence.to_string();
+    let details = db::Json(serde_json::json!({
+        "path":record.path,"paths":record.paths,"hash":record.hash,"sequence":entry.sequence,
+        "replayed":true,"original_actor_id":record.actor_id,"original_revision_id":revision_id,
+    }));
+    db::query!(
+        tx,
+        "INSERT INTO audit_events(actor,action,reason,revision_id,generation,details,created_at)
+         SELECT {actor},{action},{reason},(SELECT id FROM plugin_revisions WHERE id={revision_id}),
+                {generation},{details},{at}
+         WHERE NOT EXISTS (SELECT FROM audit_events WHERE action={action} AND details->>'sequence'={sequence})"
+    )
+    .insert()
+    .await?;
+    Ok(())
+}
+
 // Recovery only advances a verified database prefix. Never copy a backup's watermark over the live one.
 pub async fn replay(tx: &mut db::Transaction<'_>) -> laravel::Result<u64> {
     let trusted = task::spawn_blocking(trusted_entries).await??;
@@ -325,6 +358,7 @@ pub async fn replay(tx: &mut db::Transaction<'_>) -> laravel::Result<u64> {
     }
     for entry in &trusted[saved.len()..] {
         register(tx, entry).await?;
+        replay_audit(tx, entry).await?;
     }
     verify(tx).await?;
     Ok(trusted.len() as u64)
