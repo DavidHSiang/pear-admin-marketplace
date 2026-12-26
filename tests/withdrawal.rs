@@ -162,7 +162,9 @@ async fn a_delist_rechecks_scope_role_and_required_driver_closure(app: Applicati
         .acting_as(&actor)
         .await
         .assert_inertia()
-        .equals("events.0.action", "delisted");
+        .equals("events.0.action", "delisted")
+        .equals("events.0.path", LOG)
+        .equals("events.0.to_snapshot_id", fresh.id);
     app.get("/operations?actor=no-such-operator")
         .acting_as(&actor)
         .await
@@ -201,5 +203,44 @@ async fn emergency_withdrawal_blocks_aliases_and_invalid_ledgers_fail_closed(app
     app.get(&path).await.assert_status(410);
     db::query!("DELETE FROM disabled_hashes").delete().await?;
     app.get(&path).await.assert_status(503);
+    Ok(())
+}
+
+#[laravel::test(app=isolated_market)]
+async fn only_an_explicit_upgrade_of_an_untouched_legacy_database_can_initialize(
+    app: Application,
+) -> laravel::Result<()> {
+    const INIT: &str = "marketplace:initialize-disables --actor=maintainer --confirm-no-prior-disables";
+    app.command(INIT).await.assert_exit_code(1);
+    snapshot::activate(&official()).await?;
+    let marker = ledger().join("head.json");
+    fs::remove_file(&marker)?;
+    app.command(INIT).await.assert_exit_code(1);
+    db::query!("UPDATE current_snapshot SET generation=0").update().await?;
+    app.command(INIT).await.assert_exit_code(1);
+    db::query!("DELETE FROM audit_events").delete().await?;
+    app.command("marketplace:initialize-disables --actor=maintainer")
+        .await
+        .assert_exit_code(2);
+    fs::write(ledger().join("orphan"), b"unexpected")?;
+    app.command(INIT).await.assert_exit_code(1);
+    fs::remove_file(ledger().join("orphan"))?;
+    db::query!("UPDATE snapshots SET catalog=catalog||' '").update().await?;
+    app.command(INIT).await.assert_exit_code(1);
+    let original = std::str::from_utf8(official().catalog_bytes())?.to_owned();
+    db::query!("UPDATE snapshots SET catalog={original}").update().await?;
+    assert!(!marker.exists());
+    app.get("/marketplace/catalog.json").await.assert_status(503);
+    app.command(INIT).await.assert_successful();
+    app.get("/marketplace/catalog.json").await.assert_ok();
+    app.assert_database_has(
+        "audit_events",
+        json!({"actor":"maintainer","action":"initialized","generation":1}),
+    )
+    .await;
+    app.command(INIT).await.assert_exit_code(1);
+    fs::remove_file(&marker)?;
+    app.command(INIT).await.assert_exit_code(1);
+    assert!(!marker.exists());
     Ok(())
 }

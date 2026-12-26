@@ -1,4 +1,5 @@
 mod import;
+mod initialize_disables;
 mod inspire;
 mod redispatch;
 mod role;

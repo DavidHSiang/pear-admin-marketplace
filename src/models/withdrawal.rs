@@ -159,10 +159,72 @@ fn trusted_entries() -> laravel::Result<Vec<Entry>> {
         previous = entry.head();
         entries.push(entry);
     }
-    if previous != head || dir.join(entry_name(head.sequence + 1)).try_exists()? {
+    let mut count = 0;
+    for item in fs::read_dir(&dir)? {
+        if item?.file_name().to_string_lossy().starts_with("event-") {
+            count += 1;
+        }
+    }
+    if previous != head || count != head.sequence {
         return Err(Error::msg("独立禁用水位与记录不符"));
     }
     Ok(entries)
+}
+
+pub(crate) async fn initialize_legacy(actor: &str) -> laravel::Result<()> {
+    db::transaction(async |tx| {
+        let id = snapshot::lock_current(tx)
+            .await?
+            .ok_or_else(|| Error::msg("没有可升级的旧版快照"))?;
+        let pristine = db::query!(
+            tx,
+            "SELECT (SELECT count(*) FROM snapshots)=1
+                AND (SELECT generation FROM current_snapshot WHERE id=1)=0
+                AND NOT EXISTS(SELECT FROM disable_events)
+                AND NOT EXISTS(SELECT FROM disabled_paths)
+                AND NOT EXISTS(SELECT FROM disabled_hashes)
+                AND NOT EXISTS(SELECT FROM audit_events)"
+        )
+        .scalar::<bool>()
+        .await?;
+        let current = db::query!(tx, "SELECT * FROM snapshots WHERE id={id}")
+            .select_one_as::<snapshot::Snapshot>()
+            .await?
+            .ok_or_else(|| Error::msg("未找到当前快照"))?;
+        if pristine != Some(true)
+            || current.archive_sha256.as_deref() != Some(release::ARCHIVE_SHA256)
+            || current.catalog_sha256 != release::CATALOG_SHA256
+            || release::sha256(current.catalog.as_bytes()) != release::CATALOG_SHA256
+        {
+            return Err(Error::msg("仅支持未生成代次、无任何审计或禁用记录的原版单快照旧库"));
+        }
+        let generation = snapshot::switch(tx, id).await?;
+        review::record(
+            tx,
+            Audit {
+                actor_id: None,
+                actor: actor.to_owned(),
+                action: "initialized".into(),
+                reason: "首次升级，已核实从未禁用包".into(),
+                revision_id: None,
+                from_snapshot_id: Some(id),
+                to_snapshot_id: Some(id),
+                generation,
+                details: serde_json::json!({"archive_sha256":release::ARCHIVE_SHA256}),
+            },
+        )
+        .await?;
+        task::spawn_blocking(|| initialize_marker(&directory()?)).await??;
+        verify(tx).await
+    })
+    .await
+}
+
+fn initialize_marker(dir: &Path) -> laravel::Result<()> {
+    if fs::read_dir(dir)?.next().is_some() {
+        return Err(Error::msg("禁用记录目录非空，必须先核实已有记录"));
+    }
+    persist(dir, "head.json", &Head::empty(), false)
 }
 
 pub async fn initialize(tx: &mut db::Transaction<'_>) -> laravel::Result<()> {
@@ -181,10 +243,7 @@ pub async fn initialize(tx: &mut db::Transaction<'_>) -> laravel::Result<()> {
             let dir = directory()?;
             fs::create_dir_all(&dir)?;
             if !dir.join("head.json").try_exists()? {
-                if fs::read_dir(&dir)?.next().is_some() {
-                    return Err(Error::msg("禁用记录目录非空但缺少水位，必须核对后恢复"));
-                }
-                persist(&dir, "head.json", &Head::empty(), false)?;
+                initialize_marker(&dir)?;
             }
             Ok(())
         })
@@ -279,8 +338,9 @@ pub async fn current() -> laravel::Result<Option<snapshot::Snapshot>> {
         )
         .select_one_as::<snapshot::Snapshot>()
         .await?;
-        if current.is_some() {
-            verify(tx).await?;
+        if let Some(ref active) = current {
+            let catalog = release::validate_catalog(active.catalog.as_bytes()).map_err(Error::msg)?;
+            snapshot::ensure_enabled(tx, &catalog).await?;
         }
         Ok(current)
     })
@@ -519,35 +579,73 @@ pub async fn confirm(
     reason: &str,
 ) -> laravel::Result<()> {
     let actor_id = user.id;
-    db::transaction(async |tx|{
-        let Some(from)=snapshot::lock_current(tx).await? else {invalid!(preview => "尚未上线，请刷新页面。");};
-        let actor=db::query!(tx,"SELECT * FROM users WHERE id={actor_id} AND role='operator' AND email_verified_at IS NOT NULL FOR UPDATE").select_one_as::<User>().await?.ok_or_else(||laravel::abort(403))?;
-        let Some(selected) = candidate(tx, mode,path).await? else {invalid!(preview => "包已失效，请重新预览。");};
-        if selected.generation!=generation || selected.digest!=digest { invalid!(preview => "禁用范围已变化，请重新预览。"); }
+    db::transaction(async |tx| {
+        let Some(from) = snapshot::lock_current(tx).await? else {
+            invalid!(preview => "尚未上线，请刷新页面。");
+        };
+        let actor = db::query!(
+            tx,
+            "SELECT * FROM users WHERE id={actor_id} AND role='operator' AND email_verified_at IS NOT NULL FOR UPDATE"
+        )
+        .select_one_as::<User>()
+        .await?
+        .ok_or_else(|| laravel::abort(403))?;
+        let Some(selected) = candidate(tx, mode, path).await? else {
+            invalid!(preview => "包已失效，请重新预览。");
+        };
+        if selected.generation != generation || selected.digest != digest {
+            invalid!(preview => "禁用范围已变化，请重新预览。");
+        }
         let to = match &selected.catalog {
-            Some(catalog)=>snapshot::write_catalog(tx,catalog,None).await?,
-            None=>from
+            Some(catalog) => snapshot::write_catalog(tx, catalog, None).await?,
+            None => from,
         };
-        let generation = snapshot::switch(tx,to).await?;
-        let previous=registered(tx).await?.last().map(Entry::head).unwrap_or_else(Head::empty);
-        let decision=Decision{
-            mode:mode.to_owned(), path:path.to_owned(), paths:selected.paths, hash:selected.hash,
-            actor_id,actor:actor.name,reason:reason.to_owned(),revision_id:selected.revision_id,generation,
-            at:laravel::now().timestamp().to_string()
+        let generation = snapshot::switch(tx, to).await?;
+        let previous = registered(tx)
+            .await?
+            .last()
+            .map(Entry::head)
+            .unwrap_or_else(Head::empty);
+        let decision = Decision {
+            mode: mode.to_owned(),
+            path: path.to_owned(),
+            paths: selected.paths,
+            hash: selected.hash,
+            actor_id,
+            actor: actor.name,
+            reason: reason.to_owned(),
+            revision_id: selected.revision_id,
+            generation,
+            at: laravel::now().timestamp().to_string(),
         };
-        let entry=Entry::new(previous,decision)?;
-        review::record(tx,Audit {
-            actor_id:Some(actor_id),actor:entry.payload.actor.clone(),action:if mode=="delist" {"delisted"} else {"withdrawn"}.into(),
-            reason:reason.to_owned(),revision_id:selected.revision_id,from_snapshot_id:Some(from),to_snapshot_id:Some(to),generation,
-            details:serde_json::json!({"path":path,"paths":entry.payload.paths,"hash":entry.payload.hash,"affected":selected.affected,"sequence":entry.sequence})
-        }).await?;
-        register(tx,&entry).await?;
+        let entry = Entry::new(previous, decision)?;
+        review::record(
+            tx,
+            Audit {
+                actor_id: Some(actor_id),
+                actor: entry.payload.actor.clone(),
+                action: if mode == "delist" { "delisted" } else { "withdrawn" }.into(),
+                reason: reason.to_owned(),
+                revision_id: selected.revision_id,
+                from_snapshot_id: Some(from),
+                to_snapshot_id: Some(to),
+                generation,
+                details: serde_json::json!({
+                    "path":path, "paths":entry.payload.paths, "hash":entry.payload.hash,
+                    "affected":selected.affected, "sequence":entry.sequence,
+                }),
+            },
+        )
+        .await?;
+        register(tx, &entry).await?;
         // Keep the pointer locked until durable evidence exists. A failed commit then closes distribution until replay.
         task::spawn_blocking(move || -> laravel::Result<()> {
-            let dir=directory()?;
-            persist(&dir,&entry_name(entry.sequence),&entry,false)?;
-            persist(&dir,"head.json",&entry.head(),true)
-        }).await??;
+            let dir = directory()?;
+            persist(&dir, &entry_name(entry.sequence), &entry, false)?;
+            persist(&dir, "head.json", &entry.head(), true)
+        })
+        .await??;
         Ok(())
-    }).await
+    })
+    .await
 }
