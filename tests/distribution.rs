@@ -1,0 +1,116 @@
+use std::{collections::BTreeSet, env, fs, io::Read, path::PathBuf};
+
+use app::{models::snapshot, release};
+use laravel::{http::Method, testing::prelude::*};
+use sha2::{Digest, Sha256};
+use zip::ZipArchive;
+
+const CATALOG: &str = "/marketplace/catalog.json";
+const CONNECTOR: &str = "/marketplace/packages/marketplace-1.0.0.zip";
+
+fn isolated_storage() -> Application {
+    let root = tempfile::tempdir().unwrap();
+    let app = app::testing::configure()
+        .with_env("MARKET_STORAGE", root.path().to_str().unwrap())
+        .create();
+    app.swap(root);
+    app
+}
+
+fn original() -> PathBuf {
+    env::var_os("PEAR_MARKET_ARCHIVE").expect("请提供正式归档").into()
+}
+
+#[laravel::test(app=isolated_storage)]
+async fn every_registered_download_matches_the_original_archive(app: Application) -> laravel::Result<()> {
+    let verified = release::verify(original()).unwrap();
+    snapshot::activate(&verified).await?;
+    snapshot::activate(&verified).await?;
+    let mut source = ZipArchive::new(fs::File::open(original())?)?;
+    let mut catalog = Vec::new();
+    source.by_name("catalog.json")?.read_to_end(&mut catalog)?;
+    let response = app.get(CATALOG).await;
+    response
+        .assert_ok()
+        .assert_header_missing("location")
+        .assert_header("cache-control", "no-store")
+        .assert_header_contains("content-type", "application/json")
+        .assert_header("content-length", "9298");
+    assert_eq!(response.bytes(), catalog.as_slice());
+    assert_eq!(hex::encode(Sha256::digest(response.bytes())), release::CATALOG_SHA256);
+    let data: serde_json::Value = serde_json::from_slice(&catalog)?;
+    assert_eq!(data["format"], 1);
+    let plugins = data["plugins"].as_array().unwrap();
+    let ids: BTreeSet<_> = plugins.iter().map(|p| p["id"].as_str().unwrap()).collect();
+    assert_eq!((plugins.len(), ids.len()), (10, 10));
+    assert!(!ids.contains("marketplace"));
+    assert_eq!(data["connector"]["id"], "marketplace");
+    let mut paths = BTreeSet::new();
+    for download in plugins
+        .iter()
+        .flat_map(|p| ["postgres", "mysql", "sqlite"].map(|d| &p["downloads"][d]))
+        .chain([&data["connector"]])
+    {
+        let path = download["file"].as_str().unwrap();
+        assert!(paths.insert(path));
+        let mut expected = Vec::new();
+        source.by_name(path)?.read_to_end(&mut expected)?;
+        let url = format!("/marketplace/{path}");
+        let result = app.get(&url).await;
+        result
+            .assert_ok()
+            .assert_header_missing("location")
+            .assert_header("cache-control", "no-store")
+            .assert_header("content-type", "application/zip")
+            .assert_header("content-length", &expected.len().to_string())
+            .assert_header_contains("content-disposition", path.rsplit('/').next().unwrap());
+        assert_eq!(result.bytes(), expected.as_slice(), "{path}");
+        assert_eq!(download["sha256"], hex::encode(Sha256::digest(result.bytes())));
+        assert_eq!(download["size"], result.bytes().len());
+    }
+    assert_eq!(paths.len(), 31);
+    for path in [CATALOG, CONNECTOR] {
+        let head = app.request(Method::HEAD, path).await;
+        head.assert_ok()
+            .assert_header("cache-control", "no-store")
+            .assert_header_present("content-length");
+        assert!(head.bytes().is_empty());
+    }
+    Ok(())
+}
+
+#[laravel::test(app=isolated_storage)]
+async fn inactive_missing_and_unregistered_files_cannot_be_downloaded(app: Application) -> laravel::Result<()> {
+    app.get(CATALOG).await.assert_not_found();
+    app.get(CONNECTOR).await.assert_not_found();
+    let verified = release::verify(original()).unwrap();
+    snapshot::activate(&verified).await?;
+    let package = snapshot::package("packages/marketplace-1.0.0.zip").await?.unwrap();
+    for path in [
+        "/marketplace/packages/sqlite/unregistered.zip",
+        "/marketplace/packages/mariadb/dict-2.0.0-mysql.zip",
+        "/marketplace/packages/sqlite/%2e%2e%2fmarketplace-1.0.0.zip",
+        "/marketplace/packages/postgres/dict-2.0.0-sqlite.zip",
+        "/marketplace/packages/market.js",
+        "/marketplace/market.js",
+        "/api/marketplace/catalog.json",
+        &format!("/storage/app/marketplace/blobs/{}", package.sha256),
+        &format!("/storage/blobs/{}", package.sha256),
+        &format!("/marketplace/blobs/{}", package.sha256),
+    ] {
+        app.get(path).await.assert_not_found();
+    }
+    let blob = snapshot::blob_path(&package.sha256)?;
+    fs::write(&blob, b"short")?;
+    app.get(CONNECTOR)
+        .await
+        .assert_status(503)
+        .assert_header("cache-control", "no-store");
+    fs::remove_file(blob)?;
+    app.get(CONNECTOR)
+        .await
+        .assert_status(503)
+        .assert_header("cache-control", "no-store");
+    app.get(CATALOG).await.assert_ok();
+    Ok(())
+}
