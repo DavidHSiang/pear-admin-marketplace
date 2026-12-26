@@ -33,11 +33,26 @@ export async function submitVersion(market, context, version) {
     await author.goto(workspace);
     await saveVersion(author, version);
     const zip = bundle(market, key, version);
-    await upload(author, zip);
-    await until(
-        () => sql(market, 'select state from plugin_revisions order by id desc limit 1') === 'ready',
-        '未校验通过',
-    );
+    const [response] = await Promise.all([
+        author.waitForResponse(
+            (r) => r.request().method() === 'POST' && new URL(r.url()).pathname.endsWith('/revisions'),
+        ),
+        upload(author, zip),
+    ]);
+    assert.ok([302, 303].includes(response.status()), '上传返回 ' + response.status());
+    try {
+        await until(
+            () => sql(market, 'select state from plugin_revisions order by id desc limit 1') === 'ready',
+            '未校验通过',
+            35000,
+        );
+    } catch {
+        const result = sql(
+            market,
+            'select state,dispatch_generation,(select count(*) from jobs),(select count(*) from failed_jobs) from plugin_revisions order by id desc limit 1',
+        );
+        assert.fail('未校验通过，状态、代次、队列数、失败数 ' + result);
+    }
     await author.reload();
     await button(author, '提交审核').click();
     await until(

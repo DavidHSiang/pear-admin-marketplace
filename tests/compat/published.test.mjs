@@ -4,8 +4,17 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { init, listen, sha256 } from './market.mjs';
-import { assertPrivate, sql, withPortal } from './portal.mjs';
-import { authorWorkspace, capture, removePackage, publish, revise, staff, submitVersion } from './publishing.mjs';
+import { assertPrivate, button, sql, withPortal } from './portal.mjs';
+import {
+    authorWorkspace,
+    openReview,
+    capture,
+    removePackage,
+    publish,
+    revise,
+    staff,
+    submitVersion,
+} from './publishing.mjs';
 
 async function browserDownload(page, root, zip, url) {
     await root.getByRole('link', { name: zip.key, exact: true }).first().click();
@@ -110,3 +119,43 @@ test('operations count concurrent GETs and remove paths', { timeout: 180000 }, a
         await capture(operator, 'audit-after-removal');
     });
 });
+
+test(
+    'two independent reviewers can publish only one candidate for the same generation',
+    { timeout: 180000 },
+    async () => {
+        await withPortal(async (market) => {
+            const first = await authorWorkspace(market, 'harvest');
+            await submitVersion(market, first, '0.1.0');
+            const second = await authorWorkspace(market, 'orchard');
+            await submitVersion(market, second, '0.1.0');
+            const reviewers = [await staff(market, 'reviewer'), await staff(market, 'reviewer')];
+            await Promise.all(
+                reviewers.map(async (page, i) => {
+                    await openReview(page, i ? 'orchard' : 'harvest');
+                    await button(page, '通过并发布').click();
+                    await button(page, '确认发布').waitFor();
+                }),
+            );
+            const generation = () => Number(sql(market, 'select generation from current_snapshot'));
+            const before = generation();
+            await Promise.all(
+                reviewers.map(async (page) => {
+                    const [reply] = await Promise.all([
+                        page.waitForResponse(
+                            (res) => res.request().method() === 'POST' && res.url().endsWith('/publications'),
+                        ),
+                        button(page, '确认发布').click(),
+                    ]);
+                    assert.ok([302, 303].includes(reply.status()), '不应出现服务器错误 ' + reply.status());
+                }),
+            );
+            assert.equal(generation(), before + 1);
+            assert.equal(sql(market, "select count(*) from plugin_revisions where state='published'"), '1');
+            assert.equal(sql(market, "select count(*) from plugin_revisions where state='submitted'"), '1');
+            assert.equal(sql(market, "select count(*) from audit_events where action='published'"), '1');
+            const catalog = await (await fetch(market.origin + '/marketplace/catalog.json')).json();
+            assert.equal(catalog.plugins.filter((item) => ['orchard', 'harvest'].includes(item.id)).length, 1);
+        });
+    },
+);
