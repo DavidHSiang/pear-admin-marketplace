@@ -70,7 +70,7 @@ async fn anonymous_market_leads_to_the_archived_sqlite_zip(app: Application) -> 
     let mut original = Vec::new();
     source.by_name(path)?.read_to_end(&mut original)?;
     let base = catalog_url.rsplit_once('/').unwrap().0;
-    let package = app.get(&format!("{base}/{path}")).await;
+    let package = app.get(format!("{base}/{path}")).await;
     package
         .assert_ok()
         .assert_header_missing("set-cookie")
@@ -100,7 +100,7 @@ async fn only_a_unique_embed_and_driver_lock_a_market_visit(app: Application) {
         ("embed=1&embed=1&db=sqlite", "invalid", None),
         ("embed=1&db=sqlite&em%62ed=1", "invalid", None),
     ] {
-        app.get(&format!("{PAGE}?{query}"))
+        app.get(format!("{PAGE}?{query}"))
             .await
             .assert_ok()
             .assert_header_missing("set-cookie")
