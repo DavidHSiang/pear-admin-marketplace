@@ -1,5 +1,5 @@
 import { Link } from '@inertiajs/react';
-import { useState } from 'react';
+import { useLayoutEffect, useState } from 'react';
 import { DeveloperShell, Logout } from '@/components/developer/DeveloperShell';
 import { PluginForm, PluginProfile, type Plugin, type PluginSummary } from '@/components/developer/PluginProfile';
 import { Icon, PluginIcon } from '@/components/marketplace/Icons';
@@ -20,10 +20,9 @@ export default function Workspace({ user, plugins, plugin, status, versions = []
     const [editor, setEditor] = useState<'create' | 'edit' | null>(null);
     const active = editor === 'create' ? null : plugin;
     const showList = !editor && !active;
-    const openEditor = (mode: 'create' | 'edit') => {
-        setEditor(mode);
-        requestAnimationFrame(() => document.getElementById(mode === 'create' ? 'plugin-key' : 'plugin-name')?.focus());
-    };
+    useLayoutEffect(() => {
+        if (editor) document.getElementById(editor === 'create' ? 'plugin-key' : 'plugin-name')?.focus();
+    }, [editor]);
     return (
         <DeveloperShell title={active?.name ?? '开发者中心'} status={status} actions={<Logout />}>
             <PortalHeader user={user} current="developer" />
@@ -36,7 +35,7 @@ export default function Workspace({ user, plugins, plugin, status, versions = []
                     <button
                         type="button"
                         className={showList ? 'primary' : 'secondary'}
-                        onClick={() => openEditor('create')}
+                        onClick={() => setEditor('create')}
                     >
                         新建插件
                     </button>
@@ -69,7 +68,7 @@ export default function Workspace({ user, plugins, plugin, status, versions = []
                         <PluginForm key={editor} plugin={active} close={() => setEditor(null)} />
                     ) : active ? (
                         <>
-                            <PluginProfile plugin={active} edit={() => openEditor('edit')} />
+                            <PluginProfile plugin={active} edit={() => setEditor('edit')} />
                             <Versions key={active.id} pluginId={active.id} versions={versions} />
                         </>
                     ) : (

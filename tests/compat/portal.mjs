@@ -153,6 +153,8 @@ export async function saveVersion(page, version = '0.1.0') {
     await button(page, '新建版本').click();
     await label(page, '版本号').fill(version);
     await label(page, '更新说明').fill('更新 ' + version);
+    assert.equal(await label(page, '版本号').inputValue(), version);
+    assert.equal(await label(page, '更新说明').inputValue(), '更新 ' + version);
     await button(page, '保存版本').click();
     await label(page, 'SQLite 插件包').waitFor({ state: 'attached' });
 }

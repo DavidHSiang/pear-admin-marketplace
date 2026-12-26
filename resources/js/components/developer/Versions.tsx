@@ -1,5 +1,5 @@
 import { Form, router } from '@inertiajs/react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { states, type Version } from '@/types/revision';
 import { focusError, Notice } from './DeveloperShell';
 import { RevisionHistory, RevisionMeta, RevisionContents } from './RevisionSummary';
@@ -133,10 +133,9 @@ export function Versions({ pluginId, versions }: { pluginId: number; versions: V
         head &&
         !current.published_revision_id &&
         ['draft', 'pending', 'ready', 'invalid', 'interrupted', 'returned'].includes(head.state);
-    function create() {
-        setCreating(true);
-        requestAnimationFrame(() => document.getElementById('version')?.focus());
-    }
+    useLayoutEffect(() => {
+        if (creating) document.getElementById('version')?.focus();
+    }, [creating]);
     return (
         <>
             <section className="dev-panel versions">
@@ -147,7 +146,7 @@ export function Versions({ pluginId, versions }: { pluginId: number; versions: V
                             type="button"
                             className={current ? 'secondary' : 'primary'}
                             disabled={busy}
-                            onClick={create}
+                            onClick={() => setCreating(true)}
                         >
                             新建版本
                         </button>

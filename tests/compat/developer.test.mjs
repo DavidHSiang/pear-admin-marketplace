@@ -296,3 +296,27 @@ test('developer-submit via upload proxy', { timeout: 300000 }, async () => {
         }
     });
 });
+
+test('version editor keeps focus after immediate navigation to the next field', { timeout: 120000 }, async () => {
+    await withPortal(async (market) => {
+        const page = await market.pageFor();
+        await register(market, page);
+        await createPlugin(page);
+        await button(page, '新建版本').evaluate((trigger) => {
+            return new Promise((resolve) => {
+                const observer = new MutationObserver(() => {
+                    const notes = document.getElementById('changelog');
+                    if (!notes) return;
+                    observer.disconnect();
+                    notes.focus();
+                    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+                });
+                observer.observe(document.body, { subtree: true, childList: true });
+                trigger.click();
+            });
+        });
+        await page.keyboard.insertText('更新说明');
+        assert.equal(await label(page, '更新说明').inputValue(), '更新说明');
+        assert.equal(await label(page, '版本号').inputValue(), '');
+    });
+});
