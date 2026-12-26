@@ -92,3 +92,19 @@ export async function publish(market, reviewer, zip) {
     assert.equal(downloads.sqlite.size, zip.bytes.length);
     return '/marketplace/' + downloads.sqlite.file;
 }
+
+export async function removePackage(operator, path, verb = '撤回') {
+    const response = await operator.goto('/operations');
+    assert.equal(response.status(), 200);
+    assertPrivate(response.headers());
+    await label(operator, verb + '路径').selectOption(path.replace(/^\/marketplace\//, ''));
+    await button(operator, '预览' + verb).click();
+    await label(operator, '操作原因').fill('本地验收' + verb);
+    await capture(operator, 'operations-preview');
+    await button(operator, '确认' + verb).click();
+    await operator.waitForURL('**/operations');
+    await operator
+        .getByText('本地验收' + verb, { exact: true })
+        .first()
+        .waitFor();
+}

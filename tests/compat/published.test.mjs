@@ -4,8 +4,8 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { init, listen, sha256 } from './market.mjs';
-import { sql, withPortal } from './portal.mjs';
-import { authorWorkspace, publish, revise, staff, submitVersion } from './publishing.mjs';
+import { assertPrivate, sql, withPortal } from './portal.mjs';
+import { authorWorkspace, capture, removePackage, publish, revise, staff, submitVersion } from './publishing.mjs';
 
 async function browserDownload(page, root, zip, url) {
     await root.getByRole('link', { name: zip.key, exact: true }).first().click();
@@ -60,6 +60,12 @@ test('published-revision across website, iframe and original CLI', { timeout: 30
                 const next = await submitVersion(market, context, '0.2.0');
                 const nextPath = await publish(market, reviewer, next);
                 assert.notEqual(path, nextPath);
+                const stats = await author.goto('/statistics?plugin=orchard');
+                assertPrivate(stats.headers());
+                await author.getByRole('cell', { name: 'orchard', exact: true }).waitFor();
+                await reviewer.goto('/statistics?plugin=orchard');
+                await reviewer.getByText('暂无下载请求', { exact: true }).waitFor();
+                await capture(author, 'author-counts');
                 assert.equal(
                     sha256(Buffer.from(await (await fetch(url, { redirect: 'error' })).arrayBuffer())),
                     zip.sha,
@@ -71,4 +77,36 @@ test('published-revision across website, iframe and original CLI', { timeout: 30
     } finally {
         await server[Symbol.asyncDispose]();
     }
+});
+
+test('operations count concurrent GETs and remove paths', { timeout: 180000 }, async () => {
+    await withPortal(async (market) => {
+        const operator = await staff(market, 'operator');
+        const path = '/marketplace/packages/sqlite/dict-2.0.0-sqlite.zip';
+        const url = market.origin + path;
+        const attempts = 12;
+        const responses = await Promise.all(
+            Array.from({ length: attempts }, async () => {
+                const response = await fetch(url, { redirect: 'error' });
+                assert.equal(response.status, 200);
+                return sha256(Buffer.from(await response.arrayBuffer()));
+            }),
+        );
+        assert.equal(new Set(responses).size, 1);
+        assert.equal((await fetch(url, { method: 'HEAD' })).status, 200);
+        const getCount = () => Number(sql(market, 'select coalesce(sum(requests),0) from download_counts'));
+        assert.equal(getCount(), attempts);
+        await operator.goto('/statistics?plugin=dict&driver=sqlite');
+        await operator.getByRole('cell', { name: String(attempts), exact: true }).waitFor();
+        await capture(operator, 'operator-counts');
+        await removePackage(operator, path);
+        for (const method of ['HEAD', 'GET']) {
+            const gone = await fetch(url, { method });
+            assert.equal(gone.status, 410);
+            assert.ok(gone.headers.get('cache-control').includes('no-store'));
+        }
+        assert.equal(getCount(), attempts);
+        assert.equal(sql(market, 'select count(*) from disable_events'), '1');
+        await capture(operator, 'audit-after-removal');
+    });
 });
