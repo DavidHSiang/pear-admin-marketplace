@@ -358,3 +358,112 @@ marketTest('guides-partial', async ({ page, button, link }) => {
     await page.getByText(/备份/).first().waitFor();
     assert.equal(await button('复制安装命令').count(), 0);
 });
+
+marketTest('keyboard', async ({ page, search, db, button, link }) => {
+    await page.goto('/');
+    await link('数据字典').waitFor();
+    const focus = () =>
+        page.evaluate(
+            () =>
+                document.activeElement.getAttribute('aria-label') ||
+                document.activeElement.textContent.trim().slice(0, 22),
+        );
+    const key = (key) => page.keyboard.press(key);
+    const trace = [];
+    await key('Tab');
+    assert.equal(await focus(), '跳到内容');
+    await key('/');
+    assert.equal(await focus(), '搜索名称或 ID');
+    trace.push(await focus());
+    await search.fill('数据字典');
+    await key('/');
+    assert.equal(await search.inputValue(), '数据字典/');
+    await key('Backspace');
+    await key('Tab');
+    assert.equal(await focus(), '项目数据库');
+    trace.push(await focus());
+    await key('ArrowDown');
+    await key('Enter');
+    assert.equal(await db.inputValue(), 'postgres');
+    for (let i = 0; i < 8 && (await focus()) !== '数据字典'; i++) await key('Tab');
+    assert.equal(await focus(), '数据字典');
+    trace.push(await focus());
+    await key('Enter');
+    await page.getByRole('heading', { name: '数据字典', level: 1 }).waitFor();
+    await page.locator('h1:focus').waitFor();
+    assert.ok((await page.title()).includes('数据字典'));
+    await page.goBack();
+    await page.locator('article h2 a:focus').waitFor();
+    assert.equal(await focus(), '数据字典');
+    assert.equal(await search.inputValue(), '数据字典');
+    await page.goForward();
+    await page.locator('h1:focus').waitFor();
+    await key('Tab');
+    assert.equal(await focus(), '项目数据库');
+    await key('Tab');
+    assert.equal(await focus(), '下载 ZIP · 数据字典 · PostgreSQL');
+    trace.push(await focus());
+    await download(page, link(await focus()), dict.downloads.postgres, true);
+    await page.goBack();
+    await page.locator('article h2 a:focus').waitFor();
+    await key('/');
+    await search.fill('找不到');
+    await button('清除筛选').press('Enter');
+    assert.equal(await focus(), '搜索名称或 ID');
+    trace.push(await focus());
+    console.log('键盘焦点 ' + trace.join(' → '));
+    await key('Shift+Tab');
+    await page.keyboard.press('Control+/');
+    assert.notEqual(await focus(), '搜索名称或 ID');
+    await page.evaluate(() =>
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: '/', isComposing: true, bubbles: true })),
+    );
+    assert.notEqual(await focus(), '搜索名称或 ID');
+});
+
+marketTest('keyboard-screens', async ({ page, link }) => {
+    for (const width of widths) {
+        await viewport(page, width);
+        for (const [name, hash, title] of [
+            ['detail', 'plugin/realip', '真实 IP'],
+            ['guide', 'guide', '安装指南'],
+            ['connect', 'connect', '接入后台'],
+            ['old', 'plugin/removed', '此插件已下架或链接有误'],
+        ]) {
+            await page.goto(entry + '?db=sqlite#' + hash);
+            await page.getByRole('heading', { name: title, level: 1 }).waitFor();
+            assert.equal(await page.locator('h1').count(), 1);
+            await noOverflow(page);
+            if (width === 1280 || width === 390) await screenshot(page, name + '-' + width);
+        }
+    }
+    const id = 'x'.repeat(64);
+    const plugin = {
+        ...dict,
+        id,
+        name: '很长的名称'.repeat(15),
+        description: '用途'.repeat(128),
+        downloads: { sqlite: { ...dict.downloads.sqlite, file: 'packages/sqlite/' + id.repeat(3) + '.zip' } },
+    };
+    await page.route('**' + catalogPath, (route) => route.fulfill({ json: { format: 1, plugins: [plugin] } }));
+    for (const width of [320, 390, 1280]) {
+        await viewport(page, width);
+        await page.goto('/?db=sqlite');
+        await link(plugin.name).waitFor();
+        await noOverflow(page);
+        await screenshot(page, 'single-' + width);
+        await link(plugin.name).click();
+        await page.locator('h1:focus').waitFor();
+        await noOverflow(page);
+        await screenshot(page, 'long-' + width);
+    }
+    await page.unroute('**' + catalogPath);
+    await page.route('**' + catalogPath, (route) => route.fulfill({ json: { format: 1, plugins: [] } }));
+    await page.goto('/');
+    await page.getByText('暂无上架插件').waitFor();
+    for (const width of [390, 1280]) {
+        await viewport(page, width);
+        await noOverflow(page);
+        await screenshot(page, 'empty-' + width);
+    }
+});
