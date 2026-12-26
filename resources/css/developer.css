@@ -493,3 +493,46 @@
         opacity: 0.7;
     }
 }
+
+.market.developer {
+    .review-control {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 12px;
+        margin-block: 16px;
+        padding: 16px;
+        background: #edf6f0;
+        border-radius: 8px;
+        font-size: 14px;
+    }
+    .review-control button {
+        flex: none;
+    }
+    .return-reason {
+        padding-inline: 16px;
+        background: #fff0e7;
+        font-size: 14px;
+        border-radius: 8px;
+        color: var(--caution);
+        summary {
+            color: inherit;
+        }
+        svg {
+            display: inline-block;
+            vertical-align: middle;
+            margin-right: 8px;
+        }
+        p {
+            white-space: pre-wrap;
+            padding-bottom: 16px;
+        }
+    }
+    .revision-history .return-reason {
+        margin-bottom: 16px;
+    }
+    .revision-meta + .history-body {
+        margin-top: 16px;
+    }
+}

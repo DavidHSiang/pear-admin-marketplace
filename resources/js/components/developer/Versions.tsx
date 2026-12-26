@@ -2,7 +2,7 @@ import { Form, router } from '@inertiajs/react';
 import { useState } from 'react';
 import { states, type Version } from '@/types/revision';
 import { focusError, Notice } from './DeveloperShell';
-import { RevisionHistory, RevisionMeta } from './RevisionSummary';
+import { RevisionHistory, RevisionMeta, RevisionContents } from './RevisionSummary';
 import { RevisionEditor } from './RevisionEditor';
 import { ValidationReport } from './ValidationReport';
 
@@ -124,13 +124,14 @@ export function Versions({ pluginId, versions }: { pluginId: number; versions: V
                         <RevisionMeta revision={head} />
                         {canEdit ? (
                             <RevisionEditor
+                                busy={busy}
                                 setBusy={setBusy}
                                 key={current.id}
                                 head={head}
                                 path={path + '/' + current.id + '/revisions'}
                             />
                         ) : (
-                            <p className="long-copy">{head.changelog || '未填写更新说明'}</p>
+                            <RevisionContents revision={head} />
                         )}
                     </>
                 ) : (
