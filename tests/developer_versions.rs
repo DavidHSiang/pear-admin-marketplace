@@ -2,6 +2,8 @@
 mod checks;
 #[path = "developer/revision_schema.rs"]
 mod revision_schema;
+#[path = "developer/submissions.rs"]
+mod submissions;
 #[path = "developer/variants.rs"]
 mod variants;
 

@@ -1,18 +1,18 @@
 use super::*;
 use laravel::db;
 
-fn job(revision: &PluginRevision) -> ValidateRevision {
+pub(super) fn job(revision: &PluginRevision) -> ValidateRevision {
     ValidateRevision {
         revision_id: revision.id,
         variant_set_sha256: revision.variant_set_sha256.clone(),
         dispatch_generation: revision.dispatch_generation,
     }
 }
-async fn baseline() -> laravel::Result<u64> {
+pub(super) async fn baseline() -> laravel::Result<u64> {
     let verified = release::verify(std::env::var("PEAR_MARKET_ARCHIVE").unwrap()).unwrap();
     snapshot::activate(&verified).await
 }
-fn source(plugin: &Plugin) -> Vec<u8> {
+pub(super) fn source(plugin: &Plugin) -> Vec<u8> {
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
     let key = &plugin.plugin_key;
     zip.start_file(format!("{key}/src/mod.rs"), SimpleFileOptions::default())
