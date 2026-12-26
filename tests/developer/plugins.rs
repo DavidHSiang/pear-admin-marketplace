@@ -12,7 +12,16 @@ fn form(id: &str) -> Value {
         "required":["log","dict"],"optional":["photo","mail"],"default_enabled":true})
 }
 
-#[laravel::test]
+fn isolated_storage() -> Application {
+    let root = tempfile::tempdir().unwrap();
+    let app = app::testing::configure()
+        .with_env("MARKET_STORAGE", root.path().to_str().unwrap())
+        .create();
+    app.swap(root);
+    app
+}
+
+#[laravel::test(app = isolated_storage)]
 async fn authors_can_only_read_and_update_their_own_plugin_profiles(app: Application) -> laravel::Result<()> {
     let alice = User::factory().create().await?;
     let bob = User::factory().create().await?;
@@ -41,6 +50,8 @@ async fn authors_can_only_read_and_update_their_own_plugin_profiles(app: Applica
             .equals("plugin", Value::Null);
     }
 
+    let archive = release::verify(std::env::var_os("PEAR_MARKET_ARCHIVE").expect("请提供正式归档")).unwrap();
+    let active = snapshot::activate(&archive).await?;
     let mut create = form("Apple-Tree");
     create["owner_id"] = json!(bob.id);
     create["module_name"] = json!("misleading");
@@ -102,7 +113,9 @@ async fn authors_can_only_read_and_update_their_own_plugin_profiles(app: Applica
     assert_eq!(changed.name, "果园二期");
     assert!(changed.required.is_empty() && changed.optional.is_empty());
     assert!(!changed.default_enabled);
-    assert!(snapshot::current().await?.is_none());
+    let snapshot = snapshot::current().await?.unwrap();
+    assert_eq!(snapshot.id, active);
+    assert_eq!(snapshot.catalog.as_bytes(), archive.catalog_bytes());
     Ok(())
 }
 
