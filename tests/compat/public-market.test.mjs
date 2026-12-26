@@ -296,3 +296,65 @@ marketTest('detail-partial', async ({ page, db, link }) => {
     }
     assert.equal(await page.locator('article a[download]').count(), 1);
 });
+
+marketTest('guides', async ({ page, origin, link, button, db, titles }) => {
+    await page.addInitScript(() => {
+        Object.defineProperty(navigator, 'clipboard', {
+            value: {
+                writeText: async (value) => {
+                    window.copied = value;
+                },
+            },
+        });
+    });
+    await page.goto(entry + '?db=sqlite#plugin/dict');
+    await link('下载 ZIP · 数据字典 · SQLite').waitFor();
+    assert.equal(await button('复制安装命令').count(), 1);
+    await db.selectOption('mysql');
+    await button('复制安装命令').click();
+    await page.getByText('已复制').waitFor();
+    assert.equal(
+        await page.evaluate(() => window.copied),
+        'pear-admin-laravel plugin install --path "$HOME/Downloads/dict-2.0.0-mysql.zip" --enable',
+    );
+    await link('安装指南').first().click();
+    await page.getByRole('heading', { level: 1, name: '安装指南' }).waitFor();
+    assert.match(await page.locator('main').innerText(), /shasum -a 256/);
+    await link('接入后台').click();
+    await page.getByText(catalog.connector.sha256, { exact: true }).waitFor();
+    await download(page, link('下载后台接入包'), catalog.connector);
+    await button('复制入口地址').click();
+    assert.equal(await page.evaluate(() => window.copied), origin + entry);
+    assert.ok((await page.locator('main').innerText()).includes('system:marketplace:main'));
+    await link('返回市场').click();
+    await link('数据字典').waitFor();
+    assert.equal((await titles()).length, 10);
+});
+
+marketTest('guides-partial', async ({ page, button, link }) => {
+    await page.addInitScript(() => {
+        Object.defineProperty(navigator, 'clipboard', {
+            value: {
+                writeText: async () => {
+                    throw new DOMException('Denied', 'NotAllowedError');
+                },
+            },
+        });
+    });
+    await page.route('**' + catalogPath, (route) =>
+        route.fulfill({ json: { format: 1, plugins: [catalog.plugins[0]] } }),
+    );
+    await page.goto(entry + '?db=sqlite#guide');
+    await button('复制安装命令').click();
+    await page.getByText('请手动复制').waitFor();
+    assert.match(await page.evaluate(() => getSelection().toString()), /dept-1.0.0-sqlite\.zip/);
+    await link('接入后台').click();
+    await page.getByText('后台接入包暂不可用').waitFor();
+    assert.equal(await page.locator('a[download]').count(), 0);
+    assert.equal(await button('复制安装命令').count(), 0);
+    await page.unroute('**' + catalogPath);
+    await page.route('**' + catalogPath, (route) => route.fulfill({ json: { format: 1, plugins: [] } }));
+    await page.goto(entry + '?db=postgres#guide');
+    await page.getByText(/备份/).first().waitFor();
+    assert.equal(await button('复制安装命令').count(), 0);
+});
