@@ -73,3 +73,34 @@ async fn anonymous_market_leads_to_the_archived_sqlite_zip(app: Application) -> 
     assert_eq!(download["sha256"], hex::encode(Sha256::digest(package.bytes())));
     Ok(())
 }
+
+#[laravel::test]
+async fn only_a_unique_embed_and_driver_lock_a_market_visit(app: Application) {
+    for (query, mode, driver) in [
+        ("", "standalone", None),
+        ("db=unknown", "standalone", None),
+        ("db=sqlite&embed=1", "locked", Some("sqlite")),
+        ("q=dict&embed=1&db=mysql", "locked", Some("mysql")),
+        ("em%62ed=1&d%62=postgres", "locked", Some("postgres")),
+        ("embed=1", "invalid", None),
+        ("embed=1&db=unknown", "invalid", None),
+        ("embed=1&db=sqlite&db=mysql", "invalid", None),
+        ("embed=1&db=sqlite&%64b=sqlite", "invalid", None),
+        ("embed=0&db=postgres", "invalid", None),
+        ("embed=1&embed=1&db=sqlite", "invalid", None),
+        ("embed=1&db=sqlite&em%62ed=1", "invalid", None),
+    ] {
+        app.get(&format!("{PAGE}?{query}"))
+            .await
+            .assert_ok()
+            .assert_header_missing("set-cookie")
+            .assert_inertia()
+            .equals("embedMode", mode)
+            .equals("lockedDriver", driver);
+    }
+    app.get("/?embed=1&db=mysql")
+        .await
+        .assert_inertia()
+        .equals("embedMode", "invalid")
+        .equals("lockedDriver", serde_json::Value::Null);
+}
