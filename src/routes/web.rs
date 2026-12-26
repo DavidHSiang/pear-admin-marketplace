@@ -45,6 +45,14 @@ pub fn routes(route: &mut Router) {
                         revisions::store,
                     )
                     .middleware(LimitUploads::bytes(68157440));
+                route.post(
+                    "/developer/plugins/{plugin}/versions/{version}/revisions/{revision}/submissions",
+                    revisions::submissions::store,
+                );
+                route.post(
+                    "/developer/plugins/{plugin}/versions/{version}/revisions/{revision}/retries",
+                    revisions::retries::store,
+                );
             });
         });
     });

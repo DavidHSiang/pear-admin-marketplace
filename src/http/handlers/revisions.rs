@@ -57,6 +57,31 @@ pub mod versions {
     }
 }
 
+pub mod submissions {
+    use super::*;
+
+    pub async fn store(
+        Authenticated(user): Authenticated<User>,
+        Params((plugin_id, version_id, revision_id)): Params<(u64, u64, u64)>,
+    ) -> laravel::Result<Redirect> {
+        revision::submit(&user, plugin_id, version_id, revision_id).await?;
+        Ok(workspace(plugin_id))
+    }
+}
+
+pub mod retries {
+    use super::*;
+
+    pub async fn store(
+        Authenticated(user): Authenticated<User>,
+        Params((plugin_id, version_id, revision_id)): Params<(u64, u64, u64)>,
+    ) -> laravel::Result<Redirect> {
+        let pending = revision::retry(&user, plugin_id, version_id, revision_id).await?;
+        dispatch(pending).await;
+        Ok(workspace(plugin_id))
+    }
+}
+
 fn workspace(plugin_id: u64) -> Redirect {
     Redirect::to(format!("/developer/plugins/{plugin_id}"))
 }

@@ -250,10 +250,102 @@ async fn locked_head(
             .await?
             .or_abort(404)?;
     let plugin = owned_plugin(user, plugin_id).await?;
+    if revision.author_id != user.id {
+        return Err(laravel::abort(404));
+    }
     if version.published_revision_id.is_some() || version.head_revision_id != Some(revision_id) {
         invalid!(revision_id => "当前修订已变更或已发布，请刷新后核对。");
     }
     Ok((plugin, revision))
+}
+
+pub(crate) async fn submit(user: &User, plugin_id: u64, version_id: u64, revision_id: u64) -> laravel::Result<()> {
+    owned_plugin(user, plugin_id).await?;
+    db::transaction(async |tx| {
+        let (_, revision) = locked_head(user,plugin_id,version_id,revision_id).await?;
+        if revision.state == "submitted" {
+            return Ok(());
+        }
+        if revision.state != "ready" || revision.validation_snapshot_id.is_none() {
+            invalid!(revision_id => "仅当前已通过校验的修订可以提交审核。");
+        }
+        let files = variants(revision_id).await?;
+        let digest = variant_set_sha256(&files);
+        if digest != revision.variant_set_sha256 || !complete_report(&revision, &files) {
+            invalid!(revision_id => "插件包或校验报告不完整，请新建修订并重新校验。");
+        }
+        let actor = user.id;
+        let now = laravel::now().timestamp();
+        let changed = db::query!(
+            tx,
+            "UPDATE plugin_revisions SET state='submitted',submitted_by={actor},submitted_at={now}
+            WHERE id={revision_id} AND state='ready' AND variant_set_sha256={digest}"
+        ).update().await?;
+        if changed != 1 {
+            invalid!(revision_id => "修订已变更，请刷新后核对。");
+        }
+        db::query!(
+            tx,
+            "INSERT INTO submission_events(version_id,revision_id,actor_id,variant_set_sha256,from_state,to_state,created_at)
+            VALUES ({version_id},{revision_id},{actor},{digest},'ready','submitted',{now})"
+        ).insert().await?;
+        Ok(())
+    }).await
+}
+
+fn complete_report(revision: &PluginRevision, files: &[RevisionVariant]) -> bool {
+    let Some(report) = &revision.validation_report else {
+        return false;
+    };
+    let Some(results) = report["variants"].as_array() else {
+        return false;
+    };
+    let passes =
+        |result: &serde_json::Value| result["ok"] == true && result["issues"].as_array().is_some_and(Vec::is_empty);
+    !files.is_empty()
+        && passes(report)
+        && results.len() == files.len()
+        && files.iter().all(|file| {
+            results
+                .iter()
+                .any(|entry| entry["driver"] == file.driver && passes(entry))
+        })
+}
+
+pub(crate) async fn retry(
+    user: &User,
+    plugin_id: u64,
+    version_id: u64,
+    revision_id: u64,
+) -> laravel::Result<PluginRevision> {
+    owned_plugin(user, plugin_id).await?;
+    db::transaction(async |tx| {
+        let (_, revision) = locked_head(user, plugin_id, version_id, revision_id).await?;
+        if revision.state != "interrupted" {
+            invalid!(revision_id => "仅校验中断的当前修订可以重试。");
+        }
+        let files = variants(revision_id).await?;
+        let digest = variant_set_sha256(&files);
+        if files.is_empty() || digest != revision.variant_set_sha256 {
+            invalid!(revision_id => "附件已变更，请新建修订。");
+        }
+        let next = next_dispatch_at();
+        let generation = revision.dispatch_generation;
+        let Some(updated) = db::query!(
+            tx,
+            "UPDATE plugin_revisions SET state='pending',dispatch_generation=dispatch_generation+1,
+             redispatch_rounds=0,next_dispatch_at={next},validation_report=NULL,validation_snapshot_id=NULL
+             WHERE id={revision_id} AND state='interrupted' AND dispatch_generation={generation}
+             AND variant_set_sha256={digest} RETURNING *"
+        )
+        .update_returning_as::<PluginRevision>()
+        .await?
+        else {
+            invalid!(revision_id => "修订已变更，请刷新后核对。");
+        };
+        Ok(updated)
+    })
+    .await
 }
 
 pub(crate) async fn ensure_editable(user: &User, plugin_id: u64, version_id: u64) -> laravel::Result<PluginVersion> {
