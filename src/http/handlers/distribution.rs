@@ -9,7 +9,7 @@ use std::{fs::File, io::Read};
 use tokio::sync::{Semaphore, SemaphorePermit};
 
 use crate::{
-    models::snapshot,
+    models::{snapshot, withdrawal},
     release::{DRIVERS, MAX_PACKAGE},
 };
 
@@ -20,8 +20,13 @@ struct Distribution {
 }
 
 pub async fn index(request: Request) -> laravel::Result<Response> {
-    let Some(snapshot) = snapshot::current().await? else {
-        return Ok(unavailable(StatusCode::NOT_FOUND));
+    let snapshot = match withdrawal::current().await {
+        Ok(Some(snapshot)) => snapshot,
+        Ok(None) => return Ok(unavailable(StatusCode::NOT_FOUND)),
+        Err(error) => {
+            laravel::report(error);
+            return Ok(unavailable(StatusCode::SERVICE_UNAVAILABLE));
+        }
     };
     let bytes = snapshot.catalog.len();
     if trace_get(&request) {
@@ -41,7 +46,21 @@ pub async fn show(request: Request) -> laravel::Result<Response> {
     let Some(package) = snapshot::package(path).await? else {
         return Ok(unavailable(StatusCode::NOT_FOUND));
     };
-    let Some(bytes) = verified_package(&package).await else {
+    let verified = verified_package(&package).await;
+    let allowed = laravel::db::transaction(async |tx| {
+        let enabled = withdrawal::download_allowed(tx, &package).await?;
+        Ok(enabled)
+    })
+    .await;
+    match allowed {
+        Ok(true) => (),
+        Ok(false) => return Ok(unavailable(StatusCode::GONE)),
+        Err(error) => {
+            laravel::report(error);
+            return Ok(unavailable(StatusCode::SERVICE_UNAVAILABLE));
+        }
+    }
+    let Some(bytes) = verified else {
         return Ok(unavailable(StatusCode::SERVICE_UNAVAILABLE));
     };
     let size = package.size as usize;
