@@ -9,7 +9,7 @@ export function Guide({ plugins, db, onChange }: DriverProps & { plugins: Map<st
     return (
         <div className="market-detail">
             <div>
-                <h1>安装指南</h1>
+                <h1 tabIndex={-1}>安装指南</h1>
                 <p className="plugin-copy">
                     先核对项目使用的数据库，再下载对应的插件包。遇到必需依赖时，请按详情页中的顺序逐个安装。
                 </p>
@@ -55,7 +55,7 @@ export function Connect({ connector }: Pick<Catalog, 'connector'>) {
     return (
         <div className="market-detail">
             <div>
-                <h1>接入后台</h1>
+                <h1 tabIndex={-1}>接入后台</h1>
                 <p className="plugin-copy">
                     安装独立的市场入口后，管理员可以在 Pear Admin 中浏览与项目数据库匹配的插件。
                 </p>

@@ -640,3 +640,89 @@
         }
     }
 }
+.market {
+    .skip-link {
+        position: absolute;
+        left: 12px;
+        top: 8px;
+        padding: 0 16px;
+        transform: translateY(-150%);
+        background: var(--paper);
+        z-index: 2;
+    }
+    .skip-link:focus {
+        transform: none;
+    }
+    .market-search kbd {
+        position: absolute;
+        right: 12px;
+        width: 24px;
+        height: 24px;
+        display: grid;
+        place-items: center;
+        font:
+            14px ui-monospace,
+            monospace;
+        border: 1px solid var(--line);
+        border-radius: 4px;
+        pointer-events: none;
+    }
+    .market-search input {
+        padding-right: 44px;
+    }
+    .market-search input:not(:placeholder-shown) + kbd,
+    .market-search:focus-within kbd {
+        display: none;
+    }
+    @media (pointer: coarse) {
+        .market-search kbd {
+            display: none;
+        }
+    }
+    main:focus {
+        outline: none;
+    }
+    h1:focus:not(:focus-visible) {
+        outline: none;
+    }
+    @media (forced-colors: active) {
+        .market-filters [aria-pressed='true']::after {
+            border-color: Highlight;
+        }
+        .plugin-icon {
+            border: 1px solid ButtonText;
+        }
+    }
+}
+.market {
+    .plugin-heading .version {
+        flex-shrink: 0;
+    }
+    .plugin-heading .plugin-icon {
+        align-self: flex-start;
+    }
+    .market-detail h1:focus {
+        outline: none;
+    }
+    .market-detail .plugin-heading code {
+        margin-top: 4px;
+    }
+    .market-detail .plugin-heading .version {
+        background: var(--paper);
+        border: 1px solid var(--line);
+    }
+    .market-detail .plugin-heading > div {
+        min-width: 0;
+    }
+    .market-detail .plugin-heading {
+        align-items: flex-start;
+    }
+    @media (width < 360px) {
+        .plugin-heading {
+            gap: 8px;
+        }
+        .plugin-heading .version {
+            padding-inline: 4px;
+        }
+    }
+}

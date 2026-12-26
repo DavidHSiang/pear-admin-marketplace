@@ -384,6 +384,8 @@ marketTest('keyboard', async ({ page, search, db, button, link }) => {
     trace.push(await focus());
     await key('ArrowDown');
     await key('Enter');
+    // macOS opens the native picker on the first arrow press.
+    if ((await db.inputValue()) === '') await key('p');
     assert.equal(await db.inputValue(), 'postgres');
     for (let i = 0; i < 8 && (await focus()) !== '数据字典'; i++) await key('Tab');
     assert.equal(await focus(), '数据字典');

@@ -67,7 +67,9 @@ function PluginCard({ plugin, db, plugins }: { plugin: Plugin; db: Driver | ''; 
                 <PluginIcon plugin={plugin} />
                 <div>
                     <h2>
-                        <a href={href}>{plugin.name}</a>
+                        <a id={'title-' + plugin.id} href={href}>
+                            {plugin.name}
+                        </a>
                     </h2>
                     <code>{plugin.id}</code>
                 </div>
@@ -148,6 +150,51 @@ export default function Index({ catalogUrl }: MarketProps) {
         };
     }, []);
 
+    const previousHash = useRef('');
+    useEffect(() => {
+        if (!catalog) return;
+        const heading = document.querySelector('main h1');
+        document.title = (heading?.textContent || '插件市场') + ' · Pear Admin';
+        if (previousHash.current !== hash) {
+            const from = pluginId(previousHash.current);
+            const returning = hash === '' || hash === '#market';
+            const card = returning && from ? document.getElementById('title-' + from) : null;
+            if (card) {
+                card.focus();
+                card.scrollIntoView({ block: 'nearest' });
+            } else if (heading instanceof HTMLElement) {
+                heading.focus({ preventScroll: true });
+                window.scrollTo(0, 0);
+            }
+            previousHash.current = hash;
+        }
+    }, [hash, catalog]);
+
+    useEffect(() => {
+        function shortcut(event: KeyboardEvent) {
+            if (
+                event.key !== '/' ||
+                event.defaultPrevented ||
+                event.isComposing ||
+                event.ctrlKey ||
+                event.metaKey ||
+                event.altKey ||
+                event.shiftKey ||
+                !search.current
+            )
+                return;
+            if (
+                event.target instanceof HTMLElement &&
+                (event.target.isContentEditable || event.target.closest('input,select,textarea,[role="textbox"]'))
+            )
+                return;
+            event.preventDefault();
+            search.current.focus();
+        }
+        window.addEventListener('keydown', shortcut);
+        return () => window.removeEventListener('keydown', shortcut);
+    }, []);
+
     function update(changes: Partial<Filters>) {
         const next = { ...filters, ...changes };
         const url = new URL(location.href);
@@ -166,6 +213,16 @@ export default function Index({ catalogUrl }: MarketProps) {
 
     return (
         <div className="market">
+            <a
+                className="skip-link"
+                href="#market-content"
+                onClick={(event) => {
+                    event.preventDefault();
+                    document.getElementById('market-content')?.focus();
+                }}
+            >
+                跳到内容
+            </a>
             <header className="market-nav">
                 <div className="market-width">
                     <a className="brand" href="#market">
@@ -184,7 +241,7 @@ export default function Index({ catalogUrl }: MarketProps) {
                     </nav>
                 </div>
             </header>
-            <main className="market-width">
+            <main id="market-content" tabIndex={-1} className="market-width">
                 {(id !== undefined || hash === '#guide' || hash === '#connect') && catalog ? (
                     <>
                         <a className="back" href="#market">
@@ -203,14 +260,16 @@ export default function Index({ catalogUrl }: MarketProps) {
                                 onChange={(value) => update({ db: value })}
                             />
                         ) : (
-                            <h1 className="market-notice">此插件已下架或链接有误</h1>
+                            <h1 tabIndex={-1} className="market-notice">
+                                此插件已下架或链接有误
+                            </h1>
                         )}
                     </>
                 ) : (
                     <>
                         <div className="market-tools">
                             <div className="market-heading">
-                                <h1>插件市场</h1>
+                                <h1 tabIndex={-1}>插件市场</h1>
                                 <span aria-live="polite">{results && results.length + ' 款'}</span>
                             </div>
                             <label className="market-search">
@@ -222,7 +281,9 @@ export default function Index({ catalogUrl }: MarketProps) {
                                     onChange={(event) => update({ q: event.target.value })}
                                     aria-label="搜索名称或 ID"
                                     placeholder="搜索名称或 ID"
+                                    aria-keyshortcuts="/"
                                 />
+                                <kbd aria-hidden="true">/</kbd>
                             </label>
                             <DriverSelect db={db} onChange={(value) => update({ db: value })} />
                         </div>

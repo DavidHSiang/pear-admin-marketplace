@@ -102,7 +102,7 @@ export function PluginDetail({ plugin, plugins, db, onChange }: DetailProps) {
                 <div className="plugin-heading">
                     <PluginIcon plugin={plugin} />
                     <div>
-                        <h1>{plugin.name}</h1>
+                        <h1 tabIndex={-1}>{plugin.name}</h1>
                         <code>{plugin.id}</code>
                     </div>
                     <span className="version">{plugin.version}</span>
