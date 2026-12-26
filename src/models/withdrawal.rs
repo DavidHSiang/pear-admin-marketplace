@@ -1,14 +1,21 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File},
     io::Write,
     path::{Path, PathBuf},
 };
 
-use laravel::{Error, config::Section, db, task};
+use laravel::{Error, config::Section, db, task, validation::invalid};
 use serde::{Deserialize, Serialize};
 
-use crate::{models::snapshot, release};
+use crate::{
+    models::{
+        User,
+        review::{self, Audit},
+        snapshot,
+    },
+    release,
+};
 
 #[derive(Clone, Section)]
 struct DisableStorage {
@@ -299,4 +306,248 @@ pub async fn download_allowed(tx: &mut db::Transaction<'_>, package: &snapshot::
     .scalar::<bool>()
     .await?
         == Some(true))
+}
+
+#[derive(Serialize, db::FromRow)]
+pub struct ListedPackage {
+    path: String,
+    sha256: String,
+    plugin_key: String,
+    version: String,
+    driver: String,
+    active: bool,
+    #[serde(skip)]
+    revision_id: Option<u64>,
+}
+
+pub async fn packages() -> laravel::Result<Vec<ListedPackage>> {
+    db::transaction(async |tx| listed_packages(tx).await).await
+}
+
+async fn listed_packages(tx: &mut db::Transaction<'_>) -> laravel::Result<Vec<ListedPackage>> {
+    db::query!(
+        tx,
+        "SELECT p.path,p.sha256,i.plugin_key,i.version,i.driver,i.revision_id,
+            EXISTS(SELECT FROM snapshot_packages sp JOIN current_snapshot c ON c.snapshot_id=sp.snapshot_id
+                   WHERE c.id=1 AND sp.package_id=p.id) AS active
+         FROM packages p JOIN package_identities i ON p.id=i.package_id
+         WHERE NOT EXISTS(SELECT FROM disabled_paths x WHERE x.path=p.path)
+           AND NOT EXISTS(SELECT FROM disabled_hashes x WHERE x.sha256=lower(p.sha256))
+         ORDER BY active DESC, i.plugin_key, i.version, i.driver,p.path"
+    )
+    .select_as()
+    .await
+}
+
+#[derive(Serialize)]
+pub struct Preview {
+    mode: String,
+    path: String,
+    generation: u64,
+    digest: String,
+    affected: Vec<String>,
+    paths: Vec<String>,
+    #[serde(skip)]
+    hash: Option<String>,
+    #[serde(skip)]
+    revision_id: Option<u64>,
+    #[serde(skip)]
+    catalog: Option<String>,
+}
+
+#[derive(Default)]
+struct Disabled {
+    paths: BTreeSet<String>,
+    hashes: BTreeSet<String>,
+}
+
+impl Disabled {
+    fn blocks(&self, file: &release::Download) -> bool {
+        self.paths.contains(&file.file) || self.hashes.contains(&file.sha256.to_ascii_lowercase())
+    }
+
+    fn prune(&self, source: &release::Catalog) -> laravel::Result<(release::Catalog, Vec<String>)> {
+        let mut result = source.clone();
+        let mut removed = BTreeSet::new();
+        let mut affected = Vec::new();
+        if result.connector.as_ref().is_some_and(|c| self.blocks(&c.download)) {
+            result.connector = None;
+            affected.push("marketplace · 入口包".to_owned());
+        }
+        loop {
+            let mut changed = false;
+            for plugin in &mut result.plugins {
+                plugin.downloads.retain(|driver, file| {
+                    let missing = plugin
+                        .required
+                        .iter()
+                        .find(|required| removed.contains(&((*required).clone(), driver.clone())));
+                    if !self.blocks(file) && missing.is_none() {
+                        return true;
+                    }
+                    let mut item = format!("{} {} · {driver}", plugin.id, plugin.version);
+                    if let Some(key) = missing {
+                        item.push_str(&format!("（依赖 {key}）"));
+                    }
+                    affected.push(item);
+                    removed.insert((plugin.id.clone(), driver.clone()));
+                    changed = true;
+                    false
+                });
+            }
+            result.plugins.retain(|p| !p.downloads.is_empty());
+            // With no remote realip, the v2.2.0 builtin needs log on every driver.
+            if !result.plugins.iter().any(|p| p.id == "realip")
+                && let Some(log) = result.plugins.iter_mut().find(|p| p.id == "log")
+                && log.downloads.len() < release::DRIVERS.len()
+            {
+                for driver in log.downloads.keys() {
+                    affected.push(format!("log {} · {driver}（内置 realip 要求全库适配）", log.version));
+                    removed.insert((log.id.clone(), driver.clone()));
+                }
+                log.downloads.clear();
+                changed = true;
+            }
+            if !changed {
+                break;
+            }
+        }
+        release::validate_catalog(&serde_json::to_vec(&result)?).map_err(Error::msg)?;
+        Ok((result, affected))
+    }
+}
+
+pub async fn filtered_catalog(
+    tx: &mut db::Transaction<'_>,
+    source: &release::Catalog,
+) -> laravel::Result<release::Catalog> {
+    verify(tx).await?;
+    let paths = db::query!(tx, "SELECT path FROM disabled_paths")
+        .select_as::<String>()
+        .await?;
+    let hashes = db::query!(tx, "SELECT sha256 FROM disabled_hashes")
+        .select_as::<String>()
+        .await?;
+    let disabled = Disabled {
+        paths: paths.into_iter().collect(),
+        hashes: hashes.into_iter().collect(),
+    };
+    Ok(disabled.prune(source)?.0)
+}
+
+pub async fn preview(mode: &str, path: &str) -> laravel::Result<Option<Preview>> {
+    db::transaction(async |tx| {
+        if db::query!(
+            tx,
+            "SELECT id FROM current_snapshot WHERE id=1 AND snapshot_id IS NOT NULL FOR SHARE"
+        )
+        .scalar::<i32>()
+        .await?
+        .is_none()
+        {
+            return Ok(None);
+        }
+        candidate(tx, mode, path).await
+    })
+    .await
+}
+
+async fn candidate(tx: &mut db::Transaction<'_>, mode: &str, path: &str) -> laravel::Result<Option<Preview>> {
+    if !matches!(mode, "delist" | "withdraw") {
+        return Ok(None);
+    }
+    let all = listed_packages(tx).await?;
+    let Some(target) = all.iter().find(|p| p.path == path) else {
+        return Ok(None);
+    };
+    let Some(current) = db::query!(
+        tx,
+        "SELECT s.* FROM snapshots s JOIN current_snapshot c ON c.snapshot_id=s.id WHERE c.id=1"
+    )
+    .select_one_as::<snapshot::Snapshot>()
+    .await?
+    else {
+        return Ok(None);
+    };
+    let generation = snapshot::generation(tx).await?;
+    let source = release::validate_catalog(current.catalog.as_bytes()).map_err(Error::msg)?;
+    snapshot::ensure_enabled(tx, &source).await?;
+    let hash = (mode == "withdraw").then(|| target.sha256.to_ascii_lowercase());
+    let mut disabled = Disabled::default();
+    disabled.paths.insert(path.to_owned());
+    if let Some(digest) = &hash {
+        disabled.hashes.insert(digest.clone());
+        disabled.paths.extend(
+            all.iter()
+                .filter(|entry| entry.sha256.eq_ignore_ascii_case(digest))
+                .map(|p| p.path.clone()),
+        );
+    }
+    let (result, mut affected) = disabled.prune(&source)?;
+    for item in all.iter().filter(|p| !p.active && disabled.paths.contains(&p.path)) {
+        affected.push(format!(
+            "{} {} · {}（历史下载）",
+            item.plugin_key, item.version, item.driver
+        ));
+    }
+    let catalog = if source.plugins == result.plugins && source.connector.is_some() == result.connector.is_some() {
+        None
+    } else {
+        Some(serde_json::to_string(&result)?)
+    };
+    let paths: Vec<_> = disabled.paths.into_iter().collect();
+    let digest = release::sha256(&serde_json::to_vec(&(generation, mode, path, &hash, &paths, &catalog))?);
+    Ok(Some(Preview {
+        mode: mode.to_owned(),
+        path: path.to_owned(),
+        generation,
+        digest,
+        affected,
+        paths,
+        hash,
+        revision_id: target.revision_id,
+        catalog,
+    }))
+}
+
+pub async fn confirm(
+    user: &User,
+    mode: &str,
+    path: &str,
+    generation: u64,
+    digest: &str,
+    reason: &str,
+) -> laravel::Result<()> {
+    let actor_id = user.id;
+    db::transaction(async |tx|{
+        let Some(from)=snapshot::lock_current(tx).await? else {invalid!(preview => "尚未上线，请刷新页面。");};
+        let actor=db::query!(tx,"SELECT * FROM users WHERE id={actor_id} AND role='operator' AND email_verified_at IS NOT NULL FOR UPDATE").select_one_as::<User>().await?.ok_or_else(||laravel::abort(403))?;
+        let Some(selected) = candidate(tx, mode,path).await? else {invalid!(preview => "包已失效，请重新预览。");};
+        if selected.generation!=generation || selected.digest!=digest { invalid!(preview => "禁用范围已变化，请重新预览。"); }
+        let to = match &selected.catalog {
+            Some(catalog)=>snapshot::write_catalog(tx,catalog,None).await?,
+            None=>from
+        };
+        let generation = snapshot::switch(tx,to).await?;
+        let previous=registered(tx).await?.last().map(Entry::head).unwrap_or_else(Head::empty);
+        let decision=Decision{
+            mode:mode.to_owned(), path:path.to_owned(), paths:selected.paths, hash:selected.hash,
+            actor_id,actor:actor.name,reason:reason.to_owned(),revision_id:selected.revision_id,generation,
+            at:laravel::now().timestamp().to_string()
+        };
+        let entry=Entry::new(previous,decision)?;
+        review::record(tx,Audit {
+            actor_id:Some(actor_id),actor:entry.payload.actor.clone(),action:if mode=="delist" {"delisted"} else {"withdrawn"}.into(),
+            reason:reason.to_owned(),revision_id:selected.revision_id,from_snapshot_id:Some(from),to_snapshot_id:Some(to),generation,
+            details:serde_json::json!({"path":path,"paths":entry.payload.paths,"hash":entry.payload.hash,"affected":selected.affected,"sequence":entry.sequence})
+        }).await?;
+        register(tx,&entry).await?;
+        // Keep the pointer locked until durable evidence exists. A failed commit then closes distribution until replay.
+        task::spawn_blocking(move || -> laravel::Result<()> {
+            let dir=directory()?;
+            persist(&dir,&entry_name(entry.sequence),&entry,false)?;
+            persist(&dir,"head.json",&entry.head(),true)
+        }).await??;
+        Ok(())
+    }).await
 }
