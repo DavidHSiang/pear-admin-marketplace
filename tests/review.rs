@@ -273,3 +273,193 @@ async fn preview_validates_all_bytes_and_never_registers_private_uploads(app: Ap
     assert_eq!(snapshot::current().await?.unwrap().id, original);
     Ok(())
 }
+
+use serde_json::Value;
+
+async fn confirmation(app: &Application, reviewer: &User, id: u64) -> Value {
+    let response = app.get(format!("/reviews/{id}")).acting_as(reviewer).await;
+    response.assert_ok();
+    let detail = response.assert_inertia().page().props["detail"].clone();
+    assert_eq!(detail["preview"]["issues"], json!([]));
+    json!({"generation":detail["preview"]["generation"],"catalog_sha256":detail["preview"]["catalog_sha256"],"variant_set_sha256":detail["revision"]["variant_set_sha256"]})
+}
+
+#[laravel::test(app=isolated_storage)]
+async fn confirmation_binds_role_generation_and_bytes_and_replacement_preserves_old_download(
+    app: Application,
+) -> laravel::Result<()> {
+    let baseline = baseline().await?;
+    let author = Author::new().await?;
+    let reviewer = reviewer().await?;
+    let v1 = author.submit(&app, "1.0", &["mysql", "sqlite"]).await?;
+    let id = v1.id;
+    let url = format!("/reviews/{id}/publications");
+    let form = confirmation(&app, &reviewer, id).await;
+    app.post(&url).await.assert_redirect_to("/login");
+    app.post(&url)
+        .acting_as(&author.user)
+        .json(form.clone())
+        .await
+        .assert_forbidden();
+    for (field, value) in [
+        ("generation", json!(0)),
+        ("catalog_sha256", json!("invalid")),
+        ("variant_set_sha256", json!("invalid")),
+    ] {
+        let mut invalid = form.clone();
+        invalid[field] = value;
+        app.post(&url)
+            .acting_as(&reviewer)
+            .json(invalid)
+            .await
+            .assert_invalid(&["preview"]);
+    }
+    assert_eq!(snapshot::current().await?.unwrap().id, baseline);
+    app.post(&url)
+        .acting_as(&reviewer)
+        .json(form.clone())
+        .await
+        .assert_redirect_to("/reviews");
+    let first = snapshot::current().await?.unwrap();
+    assert_eq!(first.catalog_sha256, form["catalog_sha256"]);
+    app.assert_database_has("plugin_revisions", json!({"id":id,"state":"published"}))
+        .await;
+    app.assert_database_has(
+        "plugin_versions",
+        json!({"id":v1.version_id,"published_revision_id":id}),
+    )
+    .await;
+    app.assert_database_has(
+        "audit_events",
+        json!({"action":"published","actor_id":reviewer.id,"revision_id":id,"generation":2}),
+    )
+    .await;
+    let catalog = release::validate_catalog(first.catalog.as_bytes()).unwrap();
+    let plugin = catalog
+        .plugins
+        .iter()
+        .find(|p| p.id == author.plugin.plugin_key)
+        .unwrap();
+    let old_url = format!("/marketplace/{}", plugin.downloads["mysql"].file);
+    assert_eq!(app.get(&old_url).await.bytes(), author.source("1.0").as_slice());
+    let v2 = author.submit(&app, "2.0", &["sqlite"]).await?;
+    let detail = format!("/reviews/{}", v2.id);
+    app.get(&detail)
+        .acting_as(&reviewer)
+        .await
+        .assert_inertia()
+        .equals("detail.current.version", "1.0");
+    let form = confirmation(&app, &reviewer, v2.id).await;
+    app.post(format!("{detail}/publications"))
+        .acting_as(&reviewer)
+        .json(form)
+        .await
+        .assert_redirect_to("/reviews");
+    let latest = snapshot::current().await?.unwrap();
+    assert_ne!(first.id, latest.id);
+    let catalog = release::validate_catalog(latest.catalog.as_bytes()).unwrap();
+    let plugin = catalog
+        .plugins
+        .iter()
+        .find(|p| p.id == author.plugin.plugin_key)
+        .unwrap();
+    assert_eq!(plugin.version, "2.0");
+    assert_eq!(plugin.downloads.len(), 1);
+    assert!(plugin.downloads.contains_key("sqlite"));
+    assert_eq!(app.get(&old_url).await.bytes(), author.source("1.0").as_slice());
+    Ok(())
+}
+
+#[laravel::test(app=isolated_storage)]
+async fn concurrent_previews_and_a_return_to_the_same_snapshot_cannot_overwrite_an_activation(
+    app: Application,
+) -> laravel::Result<()> {
+    let original = baseline().await?;
+    let a = Author::new().await?.submit(&app, "1.0", &["sqlite"]).await?;
+    let b = Author::new().await?.submit(&app, "1.0", &["mysql"]).await?;
+    let first = reviewer().await?;
+    let second = reviewer().await?;
+    let url_a = format!("/reviews/{}/publications", a.id);
+    let url_b = format!("/reviews/{}/publications", b.id);
+    let form_a = confirmation(&app, &first, a.id).await;
+    let form_b = confirmation(&app, &second, b.id).await;
+    let (response_a, response_b) = tokio::join!(
+        async { app.post(&url_a).acting_as(&first).json(form_a.clone()).await },
+        async { app.post(&url_b).acting_as(&second).json(form_b.clone()).await }
+    );
+    let (stale_url, stale_form) = if PluginRevision::find_or_fail(a.id).await?.state == "published" {
+        response_a.assert_redirect_to("/reviews");
+        response_b.assert_invalid(&["preview"]);
+        (&url_b, form_b)
+    } else {
+        response_b.assert_redirect_to("/reviews");
+        response_a.assert_invalid(&["preview"]);
+        (&url_a, form_a)
+    };
+    app.assert_database_count("snapshots", 2).await;
+    app.assert_database_count("package_identities", 32).await;
+    assert_eq!(baseline().await?, original);
+    app.post(stale_url)
+        .acting_as(&first)
+        .json(stale_form)
+        .await
+        .assert_invalid(&["preview"]);
+    app.assert_database_count("snapshots", 2).await;
+    app.assert_database_count("audit_events", 3).await;
+    assert_eq!(snapshot::current().await?.unwrap().id, original);
+    Ok(())
+}
+
+#[laravel::test(app=isolated_storage)]
+async fn a_tampered_or_conflicting_package_never_becomes_downloadable(app: Application) -> laravel::Result<()> {
+    let original = baseline().await?;
+    let author = Author::new().await?;
+    let reviewer = reviewer().await?;
+    let revision = author.submit(&app, "1.0", &["sqlite"]).await?;
+    let id = revision.id;
+    let url = format!("/reviews/{id}/publications");
+    let form = confirmation(&app, &reviewer, id).await;
+    let owner = author.user.id;
+    db::query!("UPDATE users SET role='reviewer' WHERE id={owner}")
+        .update()
+        .await?;
+    let owner = User::find_or_fail(owner).await?;
+    app.post(&url)
+        .acting_as(&owner)
+        .json(form.clone())
+        .await
+        .assert_not_found();
+    app.post(format!("/reviews/{id}/returns"))
+        .acting_as(&owner)
+        .json(json!({"reason":"自审"}))
+        .await
+        .assert_not_found();
+    let file = app::models::revision::variants(id).await?.pop().unwrap();
+    let private = app::models::revision::quarantine_path(&file.private_key)?;
+    let good = std::fs::read(&private)?;
+    std::fs::write(&private, vec![0; good.len()])?;
+    app.post(&url)
+        .acting_as(&reviewer)
+        .json(form.clone())
+        .await
+        .assert_invalid(&["preview"]);
+    std::fs::write(&private, good)?;
+    let path = format!("packages/sqlite/{}-{}.zip", author.plugin.plugin_key, file.sha256);
+    let wrong = "0".repeat(64);
+    db::query!("INSERT INTO packages(path,sha256,size) VALUES({path},{wrong},1)")
+        .insert()
+        .await?;
+    app.post(&url)
+        .acting_as(&reviewer)
+        .json(form)
+        .await
+        .assert_invalid(&["preview"]);
+    app.get(format!("/marketplace/{path}")).await.assert_not_found();
+    app.assert_database_count("package_identities", 31).await;
+    app.assert_database_count("snapshots", 1).await;
+    app.assert_database_count("audit_events", 1).await;
+    app.assert_database_has("plugin_revisions", json!({"id":id,"state":"submitted"}))
+        .await;
+    assert_eq!(snapshot::current().await?.unwrap().id, original);
+    Ok(())
+}

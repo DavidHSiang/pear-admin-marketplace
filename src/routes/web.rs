@@ -37,6 +37,7 @@ pub fn routes(route: &mut Router) {
                     route.get("/reviews", reviews::index);
                     route.get("/reviews/{revision}", reviews::show);
                     route.post("/reviews/{revision}/returns", reviews::returns::store);
+                    route.post("/reviews/{revision}/publications", reviews::publications::store);
                 });
                 route.get("/operations", operations::index);
                 route.post("/operations/withdrawals", operations::withdrawals::store);

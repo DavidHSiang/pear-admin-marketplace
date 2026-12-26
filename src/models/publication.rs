@@ -56,7 +56,7 @@ pub(crate) async fn preview(
         .and_then(|c| c.plugins.into_iter().find(|plugin| plugin.id == item.plugin_key));
     let generation = active.as_ref().map_or(0, |s| s.generation);
     let result = match active {
-        Some(base) => prepare(&base, item, submission).await,
+        Some(base) => prepare(&base, item, submission, None).await,
         None => Err("尚无已激活目录。".into()),
     };
     let preview = match result {
@@ -85,7 +85,12 @@ fn intact(submission: &RevisionHistory) -> bool {
         && revision.variant_set_sha256 == revision::variant_set_sha256(&submission.variants)
 }
 
-async fn prepare(base: &Active, item: &Item, submission: &RevisionHistory) -> Result<Candidate, String> {
+async fn prepare(
+    base: &Active,
+    item: &Item,
+    submission: &RevisionHistory,
+    confirmation: Option<&Confirmation>,
+) -> Result<Candidate, String> {
     let revision = &submission.revision;
     let id = revision.id;
     if release::sha256(base.catalog.as_bytes()) != base.catalog_sha256 {
@@ -113,6 +118,14 @@ async fn prepare(base: &Active, item: &Item, submission: &RevisionHistory) -> Re
     let expected = jobs::frozen(&revision.metadata, item.version.clone());
     let uploads = jobs::files(&submission.variants).map_err(|_| "请核对送审附件。")?;
     let bytes = jobs::candidate(&base.catalog, expected.clone(), &uploads)?;
+    let stage = confirmation.is_some();
+    if let Some(confirmed) = confirmation
+        && (confirmed.generation != base.generation
+            || confirmed.variant_set_sha256 != revision.variant_set_sha256
+            || confirmed.catalog_sha256 != release::sha256(&bytes))
+    {
+        return Err("预览已过期。".into());
+    }
     let parsed = release::validate_catalog(&bytes)?;
     let count = parsed.plugins.len();
     let eligible = db::transaction(async |tx| {
@@ -137,8 +150,11 @@ async fn prepare(base: &Active, item: &Item, submission: &RevisionHistory) -> Re
     task::spawn_blocking(move || {
         let _permit = permit;
         for upload in &uploads {
-            if !matches!(jobs::inspect_upload(&expected, upload), Ok(Ok(_))) {
+            let Ok(Ok(bytes)) = jobs::inspect_upload(&expected, upload) else {
                 return Err(format!("{} 送审包无法读取或校验失败。", upload.driver));
+            };
+            if stage {
+                snapshot::store_blob(&upload.sha256, &bytes).map_err(|_| "未通过私有包回读校验。".to_owned())?;
             }
         }
         for download in parsed
@@ -180,4 +196,59 @@ fn verify_retained(download: &release::Download) -> laravel::Result<bool> {
         bytes += count as u64;
     }
     Ok(bytes == download.size as u64 && hex::encode(digest.finalize()).eq_ignore_ascii_case(&download.sha256))
+}
+
+use super::{
+    User,
+    review::{self, Audit},
+    revision::RevisionVariant,
+};
+use laravel::validation::invalid;
+
+pub(crate) struct Confirmation {
+    pub generation: u64,
+    pub variant_set_sha256: String,
+    pub catalog_sha256: String,
+}
+
+pub(crate) async fn publish(user: &User, id: u64, confirmed: Confirmation) -> laravel::Result<()> {
+    let submission = review::submission(user, id).await?;
+    let Some(item) = review::queue(user).await?.into_iter().find(|entry| entry.id == id) else {
+        invalid!(preview=>"此稿已变更，请刷新审核队列。");
+    };
+    let Some(base) = active().await? else {
+        invalid!(preview=>"没有已激活目录，请刷新审核队列。");
+    };
+    let Ok(candidate) = prepare(&base, &item, &submission, Some(&confirmed)).await else {
+        invalid!(preview=>"预览已过期或安装包校验失败，请重新预览。");
+    };
+    db::transaction(async |tx|{
+        let locked=review::lock_submission(tx,user.id,id).await?;
+        if locked.active!=Some(base.id) || locked.generation!=base.generation || locked.version.version!=item.version
+            || locked.submission.metadata.0!=submission.revision.metadata.0 || locked.submission.variant_set_sha256!=confirmed.variant_set_sha256 {
+            invalid!(preview=>"修订或目录已变化，请重新预览。");
+        }
+        let variants=db::query!(tx,"SELECT * FROM revision_variants WHERE revision_id={id} ORDER BY driver FOR SHARE")
+            .select_as::<RevisionVariant>().await?;
+        if !intact(&RevisionHistory{revision:locked.submission,variants}) {
+            invalid!(preview=>"送审包或校验报告已变化，请重新送审。");
+        }
+        let snapshot_id=match snapshot::write_catalog(tx,&candidate.catalog,Some(id)).await{
+            Ok(snapshot_id)=>snapshot_id,
+            Err(error)=>{
+                laravel::report(error);
+                invalid!(preview=>"目录、包身份或禁用状态已变化，请重新预览。");
+            }
+        };
+        let version_id=locked.version.id;
+        db::query!(tx,"UPDATE plugin_revisions SET state='published' WHERE id={id}").update().await?;
+        db::query!(tx,"UPDATE plugin_versions SET published_revision_id={id} WHERE id={version_id}").update().await?;
+        let generation=snapshot::switch(tx,snapshot_id).await?;
+        review::record(tx,Audit{
+            actor_id:Some(user.id),actor:locked.reviewer.name,action:"published".into(),reason:"审核通过并发布".into(),
+            revision_id:Some(id),from_snapshot_id:locked.active,to_snapshot_id:Some(snapshot_id),generation,
+            details:serde_json::json!({"variant_set_sha256":confirmed.variant_set_sha256,"catalog_sha256":confirmed.catalog_sha256,
+            "version_id":version_id,"plugin_key":item.plugin_key,"version":item.version}),
+        }).await
+    }).await
 }

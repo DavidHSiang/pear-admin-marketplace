@@ -60,3 +60,39 @@ pub mod returns {
         Ok(redirect!(super::index).with("status", "已退回给作者，原有版本保持不变。"))
     }
 }
+
+pub mod publications {
+    use super::*;
+    use laravel::validation::invalid;
+
+    #[laravel::input]
+    #[validate(authenticated)]
+    pub struct Confirmation {
+        generation: Option<u64>,
+        variant_set_sha256: Option<String>,
+        catalog_sha256: Option<String>,
+    }
+
+    pub async fn store(
+        Authenticated(user): Authenticated<User>,
+        Params(id): Params<u64>,
+        Valid(input): Valid<Confirmation>,
+    ) -> laravel::Result<Redirect> {
+        let (Some(generation), Some(variant_set_sha256), Some(catalog_sha256)) =
+            (input.generation, input.variant_set_sha256, input.catalog_sha256)
+        else {
+            invalid!(preview=>"缺少完整预览，请重新预览。");
+        };
+        publication::publish(
+            &user,
+            id,
+            publication::Confirmation {
+                generation,
+                variant_set_sha256,
+                catalog_sha256,
+            },
+        )
+        .await?;
+        Ok(redirect!(super::index).with("status", "已通过审核并发布。"))
+    }
+}
