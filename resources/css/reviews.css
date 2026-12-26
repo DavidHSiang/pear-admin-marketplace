@@ -71,6 +71,24 @@
             margin-bottom: 0;
         }
     }
+    .preview {
+        border-top: 1px solid var(--line);
+        margin-top: 16px;
+        padding-top: 16px;
+        font-size: 14px;
+        .actions {
+            margin-top: 12px;
+        }
+        p:not(.form-error) {
+            color: var(--quiet);
+        }
+        strong {
+            color: var(--text);
+        }
+        li {
+            margin-block: 8px;
+        }
+    }
     .change-table {
         font-size: 14px;
         > div {

@@ -1,10 +1,11 @@
 import { Form, Link } from '@inertiajs/react';
+import { useState } from 'react';
 import { DeveloperShell, Logout, Notice, focusError } from '@/components/developer/DeveloperShell';
 import { PortalHeader, type PortalUser } from '@/components/developer/PortalHeader';
 import { Digest, VariantSummary } from '@/components/developer/RevisionSummary';
 import { ValidationReport } from '@/components/developer/ValidationReport';
 import { Icon, PluginIcon } from '@/components/marketplace/Icons';
-import { categories, drivers, type Driver, type Plugin } from '@/marketplace/catalog';
+import { categories, drivers, formatSize, type Driver, type Plugin } from '@/marketplace/catalog';
 import type { Revision } from '@/types/revision';
 import '../../css/reviews.css';
 
@@ -19,7 +20,11 @@ type ReviewItem = {
     submitted_at: string;
     drivers: Driver[];
 };
-type ReviewDetail = ReviewItem & { revision: Revision; current: Plugin | null };
+type ReviewDetail = ReviewItem & {
+    revision: Revision;
+    current: Plugin | null;
+    preview: { generation: number; catalog_sha256: string | null; count: number; bytes: number; issues: string[] };
+};
 type ReviewsProps = { user: PortalUser; status: string | null; queue: ReviewItem[]; detail: ReviewDetail | null };
 
 function Submitted({ at }: { at: string }) {
@@ -158,6 +163,89 @@ function Packages({ item }: { item: ReviewDetail }) {
     );
 }
 
+function Publication({ item }: { item: ReviewDetail }) {
+    const [confirming, setConfirming] = useState(false);
+    const { preview, revision } = item;
+    const digest = preview.catalog_sha256;
+    const path = '/reviews/' + item.id;
+    function confirm() {
+        setConfirming(true);
+        requestAnimationFrame(() => document.getElementById('confirm-publication')?.focus());
+    }
+    if (preview.issues.length || !digest || !revision.validation_report?.ok) {
+        return (
+            <div className="preview">
+                <Notice>当前预览无法发布。</Notice>
+                <ul>
+                    {preview.issues.map((issue, index) => (
+                        <li key={index}>{issue}</li>
+                    ))}
+                </ul>
+                <Link href={path}>重新预览</Link>
+            </div>
+        );
+    }
+    return (
+        <div className="preview">
+            <p>
+                发布后目录 · {preview.count} 个插件 · {formatSize(preview.bytes)}
+            </p>
+            <Digest value={digest} label="目录 SHA-256" />
+            {confirming ? (
+                <Form
+                    action={path + '/publications'}
+                    method="post"
+                    disableWhileProcessing
+                    onError={focusError}
+                    options={{ preserveScroll: true }}
+                    transform={() => ({
+                        generation: preview.generation,
+                        variant_set_sha256: revision.variant_set_sha256,
+                        catalog_sha256: digest,
+                    })}
+                >
+                    {({ errors, processing }) =>
+                        errors.preview ? (
+                            <>
+                                <Notice>{errors.preview}</Notice>
+                                <Link href={path}>重新预览</Link>
+                            </>
+                        ) : (
+                            <>
+                                <p>
+                                    发布{' '}
+                                    <strong>
+                                        {item.name} {item.version}
+                                    </strong>
+                                    （修订 {item.revision_no}）后，市场将立即提供{' '}
+                                    {item.drivers.map((driver) => drivers[driver]).join('、')} 下载。
+                                </p>
+                                <div className="actions">
+                                    <button
+                                        type="submit"
+                                        id="confirm-publication"
+                                        className="primary"
+                                        disabled={processing}
+                                    >
+                                        确认发布
+                                    </button>
+                                    <button type="button" onClick={() => setConfirming(false)}>
+                                        取消
+                                    </button>
+                                </div>
+                            </>
+                        )
+                    }
+                </Form>
+            ) : (
+                <button type="button" className="primary" onClick={confirm}>
+                    通过并发布
+                </button>
+            )}
+        </div>
+    );
+}
+
 function ReturnForm({ item }: { item: ReviewDetail }) {
     return (
         <section className="dev-panel">
@@ -227,6 +315,7 @@ function Review({ item }: { item: ReviewDetail }) {
                         <h2>检查结果</h2>
                         <p>{revision.validation_report?.ok ? '已通过安装包校验' : '未通过安装包校验'}</p>
                         <ValidationReport report={revision.validation_report} />
+                        <Publication item={item} />
                     </section>
                     <ReturnForm item={item} />
                 </div>
