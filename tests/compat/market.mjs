@@ -198,12 +198,12 @@ async function withMarket(driver, check, config = {}) {
     }
 }
 
-async function init({ driver, cwd, env, requests, origin }) {
+async function init({ driver, cwd, env, requests, origin }, plugin = 'dict') {
     const args = [
         'init',
         'market-admin',
         '--plugins',
-        'dict',
+        plugin,
         '--marketplace-url',
         origin + '/marketplace/index.html',
         '--db-driver',
