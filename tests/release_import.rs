@@ -107,3 +107,38 @@ async fn dry_run_reports_each_package_without_writing(_app: Application) {
         assert_eq!(fs::read(&invalid).unwrap(), b"invalid");
     }
 }
+
+use laravel::testing::MakesConsoleRequests;
+
+fn isolated_storage() -> Application {
+    let root = tempfile::tempdir().unwrap();
+    let app = app::testing::configure()
+        .with_env("MARKET_STORAGE", root.path().to_str().unwrap())
+        .create();
+    app.swap(root);
+    app
+}
+
+#[laravel::test(app=isolated_storage)]
+async fn explicit_activation_is_idempotent(app: Application) -> laravel::Result<()> {
+    let archive = official_archive();
+    let file = archive.to_str().unwrap();
+    let expected = release::verify(&archive).unwrap();
+    for _ in 0..2 {
+        app.command_args(["marketplace:import", file, "--activate"])
+            .await
+            .assert_successful()
+            .assert_error_output_contains("激活成功");
+        let counts=db::query!("SELECT (SELECT count(*) FROM snapshots), (SELECT count(*) FROM packages), (SELECT count(*) FROM snapshot_packages), (SELECT count(*) FROM current_snapshot)")
+            .select_one_as::<(i64,i64,i64,i64)>().await?.unwrap();
+        assert_eq!(counts, (1, 31, 31, 1));
+        let catalog = db::query!(
+            "SELECT catalog FROM snapshots JOIN current_snapshot ON snapshots.id = current_snapshot.snapshot_id"
+        )
+        .scalar::<String>()
+        .await?
+        .unwrap();
+        assert_eq!(catalog.as_bytes(), expected.catalog_bytes());
+    }
+    Ok(())
+}
