@@ -142,6 +142,7 @@ async function withMarket(driver, check, config = {}) {
         const origin = 'http://' + host + ':' + port;
         const service = {
             ...env,
+            MARKET_DISABLE_DIR: config.MARKET_DISABLE_DIR ?? mkdtempSync(join(cwd, 'ledger-')),
             ...config,
             APP_ENV: 'testing',
             APP_URL: origin,

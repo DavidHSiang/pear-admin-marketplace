@@ -5,10 +5,11 @@ import { createServer, request } from 'node:http';
 import { createServer as secureServer } from 'node:https';
 import { certificate } from './tls.mjs';
 import { bridge, headersFor } from './candidate.mjs';
-import { join } from 'node:path';
+import { fallback } from '../../tools/backup.mjs';
+import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { chromium } from 'playwright-core';
-import { drivers, host, listen, sha256, verifyProject, withMarket } from './market.mjs';
+import { drivers, host, listen, run, sha256, verifyProject, withMarket } from './market.mjs';
 
 const config = JSON.parse(readFileSync(process.env.PEAR_EMBED_CONFIG, 'utf8'));
 const labels = { postgres: 'PostgreSQL', mysql: 'MySQL', sqlite: 'SQLite' };
@@ -25,7 +26,22 @@ const allowed = drivers.map((driver) => {
 
 allowed.push(frameHost);
 
-function proxyTo(upstream, tls) {
+async function exportedSite(market) {
+    const output = join(market.cwd, 'fallback');
+    const result = run(
+        process.execPath,
+        [resolve(import.meta.dirname, '../../tools/backup.mjs'), 'export', '--output=' + output, '--writes-paused'],
+        {
+            cwd: market.cwd,
+            env: { ...market.service, MARKET_BINARY: market.binary },
+            timeout: 120000,
+        },
+    );
+    const { manifestSha256 } = JSON.parse(result);
+    return createServer(await fallback(output, manifestSha256, market.service.MARKET_DISABLE_DIR, allowed));
+}
+
+function proxyTo(upstream, tls, receipts) {
     const serve = tls ? secureServer.bind(null, tls) : createServer;
     const server = serve((req, res) => {
         if (req.headers.host !== new URL(proxyOrigin).host || !req.url.startsWith('/') || req.method !== 'GET') {
@@ -53,6 +69,19 @@ function proxyTo(upstream, tls) {
             },
             (source) => {
                 const headers = [...source.rawHeaders];
+                if (receipts && source.statusCode === 200 && /\.(?:json|zip)$/.test(req.url)) {
+                    const chunks = [];
+                    source.on('data', (b) => chunks.push(b));
+                    source.on('end', () => {
+                        const data = Buffer.concat(chunks);
+                        receipts.push({
+                            path: req.url,
+                            status: source.statusCode,
+                            bytes: data.length,
+                            sha256: sha256(data),
+                        });
+                    });
+                }
                 if (server.conflict) headers.push('X-Frame-Options', 'SAMEORIGIN');
                 res.writeHead(source.statusCode, headers);
                 source.pipe(res);
@@ -236,8 +265,14 @@ async function verifyFrames(browser, entry) {
         await rejected(authorized, endpoint + '?embed=1&embed=1&db=sqlite');
         await rejected(authorized, endpoint);
         await page.goto(authorized);
-        await insert(page, endpoint + '?embed=1&db=unsupported');
-        const error = page.frameLocator('iframe');
+        const invalid = endpoint + '?embed=1&db=unsupported';
+        // The read-only fallback denies invalid frames at the HTTP boundary.
+        const backup = process.env.PEAR_EMBED_STATIC === '1';
+        if (backup) {
+            await rejected(authorized, invalid);
+            await page.goto(invalid);
+        } else await insert(page, invalid);
+        const error = backup ? page : page.frameLocator('iframe');
         await error
             .getByText(/数据库/)
             .first()
@@ -259,7 +294,9 @@ for (const driver of drivers) {
                 const entry = endpoint + '?db=' + driver + '&embed=1';
                 const expected = market.expected.requests[1];
                 const tls = secure ? await certificate(market.cwd) : null;
-                const proxy = proxyTo(market.origin, tls);
+                const site = process.env.PEAR_EMBED_STATIC === '1' ? await exportedSite(market) : null;
+                const upstream = site ? 'http://' + host + ':' + (await listen(site)) : market.origin;
+                const proxy = proxyTo(upstream, tls, site ? market.requests : null);
                 const browser = await chromium.launch({
                     args: tls ? ['--ignore-certificate-errors-spki-list=' + tls.spki] : [],
                 });
@@ -284,11 +321,12 @@ for (const driver of drivers) {
                     await loginAndEmbed(browser, entry, driver, expected);
                     if (driver === 'sqlite') await verifyFrames(browser, entry);
                     if (tls) await bridge(proxyOrigin, tls.ca, (origin) => verifyProject(t, { ...market, origin }));
-                    else await verifyProject(t, market);
+                    else await verifyProject(t, { ...market, origin: proxyOrigin });
                     t.diagnostic(driver + ' 原版后台、独立浏览和命令行均为 ' + expected.sha256);
                 } finally {
                     await browser.close();
                     if (proxy.listening) await proxy[Symbol.asyncDispose]();
+                    if (site?.listening) await site[Symbol.asyncDispose]();
                 }
             },
             { MARKET_FRAME_ANCESTORS: allowed.join(',') },
