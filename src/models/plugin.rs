@@ -1,0 +1,71 @@
+use super::User;
+use laravel::{
+    auth::{Access, policy},
+    db::Json,
+    model::{BelongsTo, Faker, IntoCreate, create, factory, model},
+    time::Timestamp,
+};
+
+#[model]
+pub struct Plugin {
+    pub id: u64,
+    #[serde(skip)]
+    pub owner_id: u64,
+    pub plugin_key: String,
+    #[serde(skip)]
+    pub module_name: String,
+    pub name: String,
+    pub category: String,
+    pub description: String,
+    pub required: Json<Vec<String>>,
+    pub optional: Json<Vec<String>>,
+    pub default_enabled: bool,
+    #[serde(skip)]
+    pub created_at: Timestamp,
+    #[serde(skip)]
+    pub updated_at: Timestamp,
+    #[belongs_to]
+    pub owner: BelongsTo<User>,
+}
+
+pub struct PluginPolicy;
+
+#[policy]
+impl PluginPolicy {
+    pub fn view(user: &User, plugin: &Plugin) -> Access {
+        Self::owned_by(user, plugin)
+    }
+    pub fn update(user: &User, plugin: &Plugin) -> Access {
+        Self::owned_by(user, plugin)
+    }
+}
+
+impl PluginPolicy {
+    fn owned_by(user: &User, plugin: &Plugin) -> Access {
+        if plugin.owner_id == user.id && user.email_verified_at.is_some() {
+            Access::allow()
+        } else {
+            Access::deny_as_not_found()
+        }
+    }
+}
+
+#[factory(Plugin)]
+pub struct PluginFactory;
+
+impl PluginFactory {
+    fn definition(fake: &mut Faker) -> impl IntoCreate<Plugin> {
+        let key = format!("plugin{}", fake.unique().alphanumeric(12));
+        create!(Plugin {
+            owner: User::factory(),
+            plugin_key: &key,
+            module_name: crate::release::module_name(&key),
+            name: fake.name(),
+            category: "example",
+            description: fake.sentence(),
+            required: Vec::<String>::new(),
+            optional: Vec::<String>::new(),
+            default_enabled: false,
+        })
+    }
+}

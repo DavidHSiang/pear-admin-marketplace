@@ -10,12 +10,25 @@ pub struct User {
     pub name: String,
     pub email: String,
     pub email_verified_at: Option<Timestamp>,
+    #[default]
+    #[serde(skip)]
+    pub role: String,
     #[serde(skip)]
     pub password: PasswordHash,
     #[serde(skip)]
     pub remember_token: Option<RememberToken>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
+}
+
+impl User {
+    pub fn is_reviewer(&self) -> bool {
+        self.email_verified_at.is_some() && self.role == "reviewer"
+    }
+
+    pub fn is_operator(&self) -> bool {
+        self.email_verified_at.is_some() && self.role == "operator"
+    }
 }
 
 impl From<&User> for laravel::mail::Address {

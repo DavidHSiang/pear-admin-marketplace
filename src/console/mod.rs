@@ -1,5 +1,6 @@
 mod import;
 mod inspire;
+mod role;
 
 use laravel::schedule::{self, Schedule};
 
