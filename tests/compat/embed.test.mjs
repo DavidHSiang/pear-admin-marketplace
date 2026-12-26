@@ -63,11 +63,12 @@ function policy(headers, embed) {
     const values = (name) => headers.filter((h) => h.name.toLowerCase() === name).map((h) => h.value);
     const csp = values('content-security-policy');
     assert.equal(csp.length, 1, 'CSP 应由单一配置控制');
-    const frames = csp[0]
-        .split(';')
+    const matches = csp[0]
+        .split(/[,;]/)
         .map((s) => s.trim())
-        .find((s) => s.startsWith('frame-ancestors '));
-    assert.ok(frames, '缺少 frame-ancestors');
+        .filter((s) => /^frame-ancestors(?:\s|$)/i.test(s));
+    assert.equal(matches.length, 1, '应仅有一处 frame-ancestors');
+    const frames = matches[0];
     if (embed) {
         assert.deepEqual(values('x-frame-options'), [], '反代不能增加冲突的 X-Frame-Options');
         assert.deepEqual(
@@ -149,7 +150,13 @@ async function loginAndEmbed(browser, entry, driver, expected) {
         await page.locator('#cookie-check').evaluate((el) => el.remove());
         const item = page.locator('#side a[menu-url="/system/marketplace/"]');
         await item.waitFor({ state: 'attached' });
-        await item.evaluate((el) => el.click());
+        if (!(await item.isVisible()))
+            await page
+                .locator('#side .layui-nav-item')
+                .filter({ has: page.locator('a[menu-url="/system/marketplace/"]') })
+                .locator(':scope > a')
+                .click();
+        await item.click();
         const selector = 'iframe[src*="/system/marketplace/"]';
         const embedded = page.frameLocator(selector);
         const lock = embedded.getByText('项目数据库 · ' + labels[driver], { exact: true });
