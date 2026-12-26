@@ -718,6 +718,23 @@ mod tests {
     const MANIFEST: &[u8] = b"[plugin]\nid='p0'\nname='Demo'\nversion='1'\n";
 
     #[test]
+    fn standalone_layout_is_available_to_authors_but_does_not_make_a_connector() {
+        let build = |id: &str| {
+            let manifest = format!("[plugin]\nid='{id}'\nname='Example'\nversion='0.1.0'\nstandalone=true\n");
+            fixture(&[
+                (&format!("{id}/plugin.toml"), manifest.as_bytes()),
+                (&format!("{id}/src/mod.rs"), b"pub fn run() {}"),
+            ])
+        };
+        let plugin = build("orchard");
+        assert_eq!(inspect_plugin(&plugin).unwrap().id, "orchard");
+        assert!(inspect_package(&plugin, true).is_err());
+        let connector = build("marketplace");
+        assert!(inspect_plugin(&connector).is_err());
+        assert!(inspect_package(&connector, true).is_ok());
+    }
+
+    #[test]
     fn a_single_variant_checks_source_manifest_and_cargo_without_execution() {
         let inspect = |manifest: &[u8]| {
             inspect_plugin(&fixture(&[
