@@ -4,6 +4,8 @@ use laravel::{
     prelude::*,
 };
 
+pub(crate) const PATH: &str = "/marketplace/index.html";
+
 pub struct PublicMarket;
 
 impl inertia::Middleware for PublicMarket {}
@@ -14,16 +16,12 @@ pub(crate) struct PublicMarketDocument;
 #[middleware]
 pub async fn mark_public_market(request: Request, next: Next) -> Response {
     let mut response = next.run(request).await;
-    if response.status() == StatusCode::OK
-        && response
-            .headers()
-            .get("content-type")
-            .and_then(|value| value.to_str().ok())
-            .is_some_and(|value| value.split(';').next() == Some("text/html"))
-    {
+    if response.status() == StatusCode::OK && crate::http::middleware::is_html(&response) {
         response.extensions_mut().insert(PublicMarketDocument);
     }
     response
+        .with_header("cache-control", "no-store")
+        .with_header("referrer-policy", "no-referrer")
 }
 
 pub(crate) enum EmbedMode {
@@ -40,7 +38,7 @@ pub(crate) fn embed_mode(request: &Request) -> EmbedMode {
     let Some((_, embed)) = embeds.next() else {
         return EmbedMode::Standalone;
     };
-    if request.path() != "/marketplace/index.html" || embed != "1" || embeds.next().is_some() {
+    if request.path() != PATH || embed != "1" || embeds.next().is_some() {
         return EmbedMode::InvalidEmbed;
     }
 

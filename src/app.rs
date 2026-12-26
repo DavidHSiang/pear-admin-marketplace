@@ -1,7 +1,8 @@
 use laravel::foundation::ApplicationBuilder;
 use laravel::{Application, inertia, model};
 
-use crate::http::middleware::{HandleInertiaRequests, example_middleware};
+use crate::config::services::MarketFrames;
+use crate::http::middleware::{HandleInertiaRequests, example_middleware, market_frame_policy};
 use crate::models::User;
 use crate::routes;
 
@@ -22,7 +23,11 @@ pub fn configure() -> ApplicationBuilder {
                 .channels(routes::channels::routes)
                 .health("/up");
         })
-        .with_middleware(|middleware, _| {
+        .with_middleware(|middleware, config| {
+            let origins = config
+                .section::<MarketFrames>()
+                .allowed_origins(config.app.env.as_str());
+            middleware.prepend(market_frame_policy(origins));
             middleware.web(|web| {
                 web.append(inertia::middleware(HandleInertiaRequests))
                     .append(example_middleware);

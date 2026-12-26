@@ -13,7 +13,7 @@ pub fn distribution(route: &mut Router) {
         ))
         .group(|route| {
             route.get("/", marketplace::index);
-            route.get("/marketplace/index.html", marketplace::index);
+            route.get(marketplace::PATH, marketplace::index);
         });
     route.get("/marketplace/catalog.json", distribution::index);
     route.get("/marketplace/packages/{driver}/{name}", distribution::show);
