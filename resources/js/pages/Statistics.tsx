@@ -99,6 +99,33 @@ function buckets(rows: Row[], filters: Filters) {
     return { first: isoDay(first), last: isoDay(last), step, values };
 }
 
+function DaySplit({ rows, day }: { rows: Row[]; day: string }) {
+    const totals = (Object.keys(allDrivers) as Row['driver'][])
+        .map((driver) => ({
+            driver,
+            count: rows.reduce((sum, row) => (row.driver === driver ? sum + row.requests : sum), 0),
+        }))
+        .filter((item) => item.count);
+    return (
+        <figure className="day-split">
+            <figcaption>{day} · 请求分布</figcaption>
+            <div aria-hidden="true">
+                {totals.map(({ driver, count }) => (
+                    <span key={driver} className={driver} style={{ flexGrow: count }} />
+                ))}
+            </div>
+            <ul>
+                {totals.map(({ driver, count }) => (
+                    <li key={driver}>
+                        <span aria-hidden="true" className={driver} />
+                        {allDrivers[driver]} <b>{numbers.format(count)}</b>
+                    </li>
+                ))}
+            </ul>
+        </figure>
+    );
+}
+
 function Trend({ filters, rows, total }: Pick<Props, 'filters' | 'rows' | 'total'>) {
     const { first, last, step, values } = buckets(rows, filters);
     const peak = values.reduce((best, value) => (value.requests > best.requests ? value : best));
@@ -117,24 +144,28 @@ function Trend({ filters, rows, total }: Pick<Props, 'filters' | 'rows' | 'total
                     其中插件包 {numbers.format(total - connector)} 次，入口包 {numbers.format(connector)} 次。
                 </p>
             )}
-            <figure>
-                <div className="trend-bars" aria-hidden="true">
-                    {values.map((value) => (
-                        <div
-                            key={value.label}
-                            title={value.label + ' · ' + numbers.format(value.requests) + ' 次'}
-                            style={{ height: (value.requests / peak.requests) * 100 + '%' }}
-                        />
-                    ))}
-                </div>
-                <div className="trend-axis">
-                    <span>{first}</span>
-                    {first !== last && <span>{last}</span>}
-                </div>
-                <figcaption className="hint">
-                    峰值为 {peak.label} 的 {numbers.format(peak.requests)} 次请求。
-                </figcaption>
-            </figure>
+            {first === last ? (
+                <DaySplit rows={rows} day={first} />
+            ) : (
+                <figure>
+                    <div className="trend-bars" aria-hidden="true">
+                        {values.map((value) => (
+                            <div
+                                key={value.label}
+                                title={value.label + ' · ' + numbers.format(value.requests) + ' 次'}
+                                style={{ height: (value.requests / peak.requests) * 100 + '%' }}
+                            />
+                        ))}
+                    </div>
+                    <div className="trend-axis">
+                        <span>{first}</span>
+                        <span>{last}</span>
+                    </div>
+                    <figcaption className="hint">
+                        峰值为 {peak.label} 的 {numbers.format(peak.requests)} 次请求。
+                    </figcaption>
+                </figure>
+            )}
         </section>
     );
 }

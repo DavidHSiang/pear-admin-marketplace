@@ -23,7 +23,7 @@
             height: 144px;
             display: flex;
             align-items: flex-end;
-            justify-content: center;
+            justify-content: space-between;
             gap: clamp(2px, 1vw, 12px);
             border-bottom: 1px solid var(--line);
             background: repeating-linear-gradient(
@@ -47,8 +47,47 @@
             font-size: 14px;
             padding-block: 8px;
         }
-        .trend-axis span:only-child {
-            margin: auto;
+        .day-split {
+            font-size: 14px;
+            color: var(--quiet);
+            > div {
+                display: flex;
+                gap: 2px;
+                margin-block: 8px 16px;
+                height: 12px;
+                border-radius: 4px;
+                overflow: hidden;
+            }
+            ul {
+                display: flex;
+                flex-wrap: wrap;
+                gap: 12px 24px;
+            }
+            li {
+                display: flex;
+                gap: 8px;
+                align-items: center;
+            }
+            b {
+                color: var(--text);
+            }
+            li span {
+                width: 10px;
+                height: 10px;
+                border-radius: 3px;
+            }
+            .postgres {
+                background: #7c529d;
+            }
+            .mysql {
+                background: #2f669b;
+            }
+            .sqlite {
+                background: var(--accent);
+            }
+            .connector {
+                background: #a96421;
+            }
         }
     }
     .request-table {
@@ -76,6 +115,9 @@
         }
     }
     @media (width < 720px) {
+        .stat-trend {
+            order: -1;
+        }
         .stat-filters {
             grid-template-columns: repeat(2, minmax(0, 1fr));
         }
