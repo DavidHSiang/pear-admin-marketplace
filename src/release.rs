@@ -220,13 +220,38 @@ fn safe_path(name: &str) -> bool {
         && name.split('/').all(|p| !matches!(p, "" | "." | ".."))
 }
 
-fn open_zip(bytes: &[u8]) -> Result<Archive<'_>, String> {
-    let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|e| format!("ZIP 无效 {e}"))?;
-    if archive.len() > 10_000 {
+// The v2.2.0 client only reads classic archives and compares the declared name count.
+fn classic_entry_count(bytes: &[u8]) -> Result<usize, String> {
+    const END: usize = 22;
+    let tail = &bytes[bytes.len().saturating_sub(END + u16::MAX as usize)..];
+    let offset = tail
+        .windows(END)
+        .enumerate()
+        .rev()
+        .find_map(|(pos, entry)| {
+            let comment = u16::from_le_bytes([entry[20], entry[21]]) as usize;
+            (entry.starts_with(b"PK\x05\x06") && pos + END + comment == tail.len()).then_some(pos)
+        })
+        .ok_or("无效的 ZIP 结束记录")?;
+    let absolute = bytes.len() - tail.len() + offset;
+    if absolute >= 20 && bytes[absolute - 20..].starts_with(b"PK\x06\x07") {
+        return Err("v2.2.0 不支持 ZIP64".into());
+    }
+    let count = u16::from_le_bytes([tail[offset + 10], tail[offset + 11]]) as usize;
+    if count > 10_000 {
         return Err("ZIP 超过 10000 项".into());
     }
+    Ok(count)
+}
+
+fn open_zip(bytes: &[u8]) -> Result<Archive<'_>, String> {
+    let count = classic_entry_count(bytes)?;
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|e| format!("ZIP 无效 {e}"))?;
     if archive.has_duplicate_names() {
         return Err("ZIP 路径重复".into());
+    }
+    if archive.len() != count {
+        return Err("ZIP 结束记录与实际条目数不一致".into());
     }
     archive
         .validate_header_consistency()
@@ -708,6 +733,27 @@ mod tests {
         assert!(inspect_plugin(&no_source).unwrap_err().contains("src/mod.rs"));
         let two_roots = fixture(&[("p0/plugin.toml", MANIFEST), ("p1/src/mod.rs", b"")]);
         assert!(inspect_plugin(&two_roots).unwrap_err().contains("多个顶层目录"));
+    }
+
+    #[test]
+    fn a_valid_small_plugin_requires_a_classic_end_record() {
+        let entries = [
+            ("p0/plugin.toml", MANIFEST),
+            ("p0/src/mod.rs", b"pub fn run() {}".as_slice()),
+        ];
+        let mut classic = fixture(&entries);
+        assert_eq!(inspect_plugin(&classic).unwrap().id, "p0");
+        classic.push(0);
+        assert!(inspect_plugin(&classic).unwrap_err().contains("结束记录"));
+        let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+        zip.set_raw_zip64_extensible_data_sector(Box::new([]));
+        for (name, data) in entries {
+            zip.start_file(name, SimpleFileOptions::default()).unwrap();
+            zip.write_all(data).unwrap();
+        }
+        let zip64 = zip.finish().unwrap().into_inner();
+        assert_eq!(ZipArchive::new(Cursor::new(&zip64)).unwrap().len(), 2);
+        assert!(inspect_plugin(&zip64).unwrap_err().contains("ZIP64"));
     }
 
     #[test]
