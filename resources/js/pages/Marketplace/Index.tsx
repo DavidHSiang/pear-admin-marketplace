@@ -265,9 +265,11 @@ function Market({ catalogUrl, locked }: { catalogUrl: string; locked: Driver | n
                                 <Icon name="plug" />
                                 接入后台
                             </a>
-                            <a href="/developer" className="portal-link">
-                                开发者中心
-                            </a>
+                            {import.meta.env.MODE !== 'static' && (
+                                <a href="/developer" className="portal-link">
+                                    开发者中心
+                                </a>
+                            )}
                         </nav>
                     </div>
                 </header>
