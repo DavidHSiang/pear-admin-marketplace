@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use laravel::console::{Console, command};
 
-use crate::release;
+use crate::{models::snapshot, release};
 
 /// 核验本地 v2.2.0 正式市场归档。
 #[command("marketplace:import")]
@@ -12,10 +12,13 @@ async fn import(
     /// 仅核验，不保存、不激活
     #[arg(long)]
     dry_run: bool,
+    /// 写入私有包并切换当前快照
+    #[arg(long)]
+    activate: bool,
     console: &mut Console,
 ) -> u8 {
-    if !dry_run {
-        console.error("请指定 --dry-run 试导入");
+    if dry_run == activate {
+        console.error("请在 --dry-run 和 --activate 中选择一种模式");
         return 2;
     }
     let verified = match release::verify(&archive) {
@@ -44,6 +47,19 @@ async fn import(
             connector.id, download.file, download.size, download.sha256
         ));
     }
-    console.success("试导入成功，10 个插件、30 份驱动包、1 份独立入口包，未写入");
+    if dry_run {
+        console.success("试导入成功，10 个插件、30 份驱动包、1 份独立入口包，未写入");
+    } else {
+        match snapshot::activate(&verified).await {
+            Ok(id) => console.success(format!(
+                "激活成功，当前快照 {id}，共 {} 份包",
+                verified.packages().len()
+            )),
+            Err(error) => {
+                console.error(format!("激活失败，{error}"));
+                return 1;
+            }
+        }
+    }
     0
 }

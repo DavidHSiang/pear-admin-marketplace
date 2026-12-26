@@ -1,5 +1,7 @@
-use app::release;
+use app::{models::snapshot, release};
+use laravel::{Application, db, testing::MakesConsoleRequests};
 use sha2::{Digest, Sha256};
+use std::process::Command;
 use std::{env, fs, path::PathBuf};
 
 fn official_archive() -> PathBuf {
@@ -42,9 +44,6 @@ fn a_changed_zip_signature_fails_before_parsing() {
     let error = release::verify(file).err().expect("篡改后必须拒绝");
     assert!(error.contains("归档 SHA-256"), "{error}");
 }
-
-use laravel::{Application, db};
-use std::process::Command;
 
 async fn database_changes() -> String {
     db::query!("SELECT coalesce(json_agg((relname, n_tup_ins, n_tup_upd, n_tup_del) ORDER BY relname)::text, '[]') FROM pg_stat_user_tables")
@@ -108,8 +107,6 @@ async fn dry_run_reports_each_package_without_writing(_app: Application) {
     }
 }
 
-use laravel::testing::MakesConsoleRequests;
-
 fn isolated_storage() -> Application {
     let root = tempfile::tempdir().unwrap();
     let app = app::testing::configure()
@@ -139,6 +136,93 @@ async fn explicit_activation_is_idempotent(app: Application) -> laravel::Result<
         .await?
         .unwrap();
         assert_eq!(catalog.as_bytes(), expected.catalog_bytes());
+        for (path, bytes) in expected.packages() {
+            let package = snapshot::package(path).await?.unwrap();
+            assert_eq!(package.size, bytes.len() as i64);
+            assert_eq!(package.sha256, release::sha256(bytes));
+            assert_eq!(&fs::read(snapshot::blob_path(&package.sha256)?)?, bytes);
+        }
     }
+    Ok(())
+}
+
+#[laravel::test(app=isolated_storage)]
+async fn invalid_mode_or_input_cannot_create_a_snapshot(app: Application) -> laravel::Result<()> {
+    let archive = official_archive();
+    let file = archive.to_str().unwrap();
+    app.command_args(["marketplace:import", file]).await.assert_exit_code(2);
+    app.command_args(["marketplace:import", file, "--dry-run", "--activate"])
+        .await
+        .assert_exit_code(2);
+    let bad = snapshot::storage_root().join("broken.zip");
+    fs::write(&bad, b"bad zip")?;
+    app.command_args(["marketplace:import", bad.to_str().unwrap(), "--activate"])
+        .await
+        .assert_failed()
+        .assert_error_output_contains("SHA-256");
+    assert!(!snapshot::storage_root().join("blobs").exists());
+    assert!(snapshot::current().await?.is_none());
+    Ok(())
+}
+
+#[laravel::test(app=isolated_storage)]
+async fn partial_writes_and_corrupt_existing_blobs_are_retryable_without_replacement(
+    _app: Application,
+) -> laravel::Result<()> {
+    let release = release::verify(official_archive()).unwrap();
+    let first = release.packages().values().next().unwrap();
+    let last = release.packages().values().last().unwrap();
+    let first_path = snapshot::blob_path(&release::sha256(first))?;
+    let last_path = snapshot::blob_path(&release::sha256(last))?;
+    fs::create_dir_all(&last_path)?;
+    assert!(snapshot::activate(&release).await.is_err());
+    assert_eq!(&fs::read(&first_path)?, first);
+    assert!(snapshot::current().await?.is_none());
+    fs::remove_dir(&last_path)?;
+    let tampered = vec![0; last.len()];
+    fs::write(&last_path, &tampered)?;
+    let error = snapshot::activate(&release).await.unwrap_err();
+    assert!(error.to_string().contains("SHA-256"), "{error}");
+    assert_eq!(fs::read(&last_path)?, tampered);
+    assert!(snapshot::blob_path("../invalid").is_err());
+    assert!(snapshot::current().await?.is_none());
+    fs::remove_file(&last_path)?;
+    let id = snapshot::activate(&release).await?;
+    assert_eq!(snapshot::current().await?.unwrap().id, id);
+    assert_eq!(&fs::read(&last_path)?, last);
+    Ok(())
+}
+
+#[laravel::test(app=isolated_storage)]
+async fn late_path_conflict_rolls_back_new_rows_and_keeps_the_old_pointer(_app: Application) -> laravel::Result<()> {
+    let release = release::verify(official_archive()).unwrap();
+    let path = release.packages().keys().last().unwrap().as_str();
+    let hash = "0".repeat(64);
+    let catalog = "old";
+    let old_id = db::query!("INSERT INTO snapshots(catalog_sha256,catalog) VALUES ({hash},{catalog}) RETURNING id")
+        .scalar::<u64>()
+        .await?
+        .unwrap();
+    db::query!("INSERT INTO current_snapshot(id,snapshot_id) VALUES (1,{old_id})")
+        .insert()
+        .await?;
+    let package = db::query!("INSERT INTO packages(path,sha256,size) VALUES ({path},{hash},3) RETURNING id")
+        .scalar::<u64>()
+        .await?
+        .unwrap();
+    db::query!("INSERT INTO snapshot_packages(snapshot_id,package_id) VALUES ({old_id},{package})")
+        .insert()
+        .await?;
+    let old = snapshot::blob_path(&hash)?;
+    fs::create_dir_all(old.parent().unwrap())?;
+    fs::write(&old, b"old")?;
+    let error = snapshot::activate(&release).await.unwrap_err();
+    assert!(error.to_string().contains("路径冲突"), "{error}");
+    assert_eq!(snapshot::current().await?.unwrap().id, old_id);
+    assert_eq!(snapshot::package(path).await?.unwrap().sha256, hash);
+    assert_eq!(fs::read(old)?, b"old");
+    let counts=db::query!("SELECT (SELECT count(*) FROM snapshots), (SELECT count(*) FROM packages), (SELECT count(*) FROM snapshot_packages)")
+        .select_one_as::<(i64,i64,i64)>().await?.unwrap();
+    assert_eq!(counts, (1, 1, 1));
     Ok(())
 }
