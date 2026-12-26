@@ -2,6 +2,9 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { readFileSync, statSync } from 'node:fs';
 import { createServer, request } from 'node:http';
+import { createServer as secureServer } from 'node:https';
+import { certificate } from './tls.mjs';
+import { bridge, headersFor } from './candidate.mjs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { chromium } from 'playwright-core';
@@ -9,7 +12,8 @@ import { drivers, host, listen, sha256, verifyProject, withMarket } from './mark
 
 const config = JSON.parse(readFileSync(process.env.PEAR_EMBED_CONFIG, 'utf8'));
 const labels = { postgres: 'PostgreSQL', mysql: 'MySQL', sqlite: 'SQLite' };
-const proxyOrigin = 'http://' + host + ':' + config.port;
+const secure = process.env.PEAR_EMBED_HTTPS === '1';
+const proxyOrigin = (secure ? 'https://' : 'http://') + host + ':' + config.port;
 const endpoint = proxyOrigin + '/marketplace/index.html';
 const route = '/system/marketplace/';
 const frameHost = 'http://localhost:' + (config.port + 5);
@@ -21,8 +25,9 @@ const allowed = drivers.map((driver) => {
 
 allowed.push(frameHost);
 
-function proxyTo(upstream) {
-    const server = createServer((req, res) => {
+function proxyTo(upstream, tls) {
+    const serve = tls ? secureServer.bind(null, tls) : createServer;
+    const server = serve((req, res) => {
         if (req.headers.host !== new URL(proxyOrigin).host || !req.url.startsWith('/') || req.method !== 'GET') {
             return res.writeHead(400).end();
         }
@@ -253,14 +258,20 @@ for (const driver of drivers) {
             async (market) => {
                 const entry = endpoint + '?db=' + driver + '&embed=1';
                 const expected = market.expected.requests[1];
-                const proxy = proxyTo(market.origin);
-                const browser = await chromium.launch();
+                const tls = secure ? await certificate(market.cwd) : null;
+                const proxy = proxyTo(market.origin, tls);
+                const browser = await chromium.launch({
+                    args: tls ? ['--ignore-certificate-errors-spki-list=' + tls.spki] : [],
+                });
                 try {
                     proxy.listen(config.port, host);
                     await once(proxy, 'listening');
                     const page = await browser.newPage();
                     page.setDefaultTimeout(10000);
-                    const read = async (path) => (await page.request.get(path, { maxRedirects: 0 })).headersArray();
+                    const read = async (path) =>
+                        tls
+                            ? headersFor(path, tls.ca)
+                            : (await page.request.get(path, { maxRedirects: 0 })).headersArray();
                     proxy.conflict = true;
                     const conflicting = await read(entry);
                     assert.throws(() => policy(conflicting, true), /冲突/);
@@ -272,7 +283,8 @@ for (const driver of drivers) {
                     await downloadDict(page, page, driver, expected);
                     await loginAndEmbed(browser, entry, driver, expected);
                     if (driver === 'sqlite') await verifyFrames(browser, entry);
-                    await verifyProject(t, market);
+                    if (tls) await bridge(proxyOrigin, tls.ca, (origin) => verifyProject(t, { ...market, origin }));
+                    else await verifyProject(t, market);
                     t.diagnostic(driver + ' 原版后台、独立浏览和命令行均为 ' + expected.sha256);
                 } finally {
                     await browser.close();
