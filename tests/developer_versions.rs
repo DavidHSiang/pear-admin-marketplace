@@ -2,6 +2,8 @@
 mod checks;
 #[path = "developer/revision_schema.rs"]
 mod revision_schema;
+#[path = "developer/variants.rs"]
+mod variants;
 
 use app::models::User;
 use laravel::testing::prelude::*;
