@@ -1,0 +1,107 @@
+.market.developer {
+    .portal-header {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px 16px;
+        margin-bottom: 24px;
+        border-bottom: 1px solid var(--line);
+        nav {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px 24px;
+        }
+        a {
+            color: var(--quiet);
+            height: 48px;
+            border-bottom: 2px solid transparent;
+            border-radius: 0;
+            font-size: 16px;
+        }
+        a:hover {
+            color: var(--accent);
+        }
+        a[aria-current='page'] {
+            color: var(--accent);
+            border-color: currentColor;
+        }
+        span {
+            color: var(--quiet);
+            font-size: 14px;
+        }
+    }
+    .status-note + .portal-header {
+        margin-top: 16px;
+    }
+    .portal-title {
+        margin-bottom: 24px;
+        h1 {
+            font-size: 28px;
+        }
+        .hint {
+            margin-top: 8px;
+        }
+    }
+    .portal-stack {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        gap: 24px;
+    }
+    .portal-empty {
+        text-align: center;
+        padding: 48px 16px;
+        color: var(--quiet);
+    }
+    .portal-empty strong {
+        display: block;
+        font-size: 20px;
+        color: var(--text);
+        margin-bottom: 8px;
+    }
+    .portal-stack .actions {
+        justify-content: flex-start;
+        flex-wrap: wrap;
+    }
+    .portal-stack .field-stack {
+        margin-top: 16px;
+    }
+    .portal-stack .danger {
+        border: 1px solid currentColor;
+        padding: 8px 16px;
+        color: var(--error);
+    }
+    .portal-stack .danger:not(:disabled):hover {
+        background: #fff0e7;
+    }
+    .portal-stack button:disabled {
+        opacity: 0.58;
+    }
+    .portal-stack .dev-panel > h2 {
+        margin-bottom: 16px;
+    }
+    @media (width < 720px) {
+        .portal-header {
+            margin-bottom: 16px;
+        }
+        .portal-header nav {
+            gap: 8px 16px;
+        }
+        .portal-header a {
+            font-size: 14px;
+        }
+        .portal-header span {
+            order: -1;
+            flex-basis: 100%;
+        }
+        .portal-title {
+            margin-bottom: 16px;
+        }
+        .portal-title h1 {
+            font-size: 24px;
+        }
+        .portal-stack {
+            gap: 16px;
+        }
+    }
+}

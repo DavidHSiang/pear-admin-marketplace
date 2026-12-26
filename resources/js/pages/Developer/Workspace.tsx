@@ -7,9 +7,9 @@ import { Icon, PluginIcon } from '@/components/marketplace/Icons';
 import { Versions } from '@/components/developer/Versions';
 import type { Version } from '@/types/revision';
 
-const roles = { developer: '开发者', reviewer: '审核人', operator: '运营' };
+import { PortalHeader, type PortalUser } from '@/components/developer/PortalHeader';
 type WorkspaceProps = {
-    user: { id: number; name: string; email: string; role: keyof typeof roles };
+    user: PortalUser;
     plugins: PluginSummary[];
     plugin: Plugin | null;
     status: string | null;
@@ -26,12 +26,7 @@ export default function Workspace({ user, plugins, plugin, status, versions = []
     };
     return (
         <DeveloperShell title={active?.name ?? '开发者中心'} status={status} actions={<Logout />}>
-            <div className="workspace-head">
-                <strong>开发者中心</strong>
-                <p>
-                    {user.name} · {roles[user.role]}
-                </p>
-            </div>
+            <PortalHeader user={user} current="developer" />
             <div className={'workspace' + (showList ? '' : ' has-selection')}>
                 <aside aria-label="我的插件">
                     <div className="panel-heading">

@@ -95,28 +95,12 @@
 }
 
 .market.developer {
-    .workspace-head,
     .panel-heading,
     .actions {
         display: flex;
         align-items: center;
         justify-content: space-between;
         gap: 16px;
-    }
-    .workspace-head {
-        margin-bottom: 24px;
-        strong {
-            font-size: 20px;
-            font-weight: 600;
-            flex-shrink: 0;
-        }
-        p {
-            font-size: 14px;
-            color: var(--quiet);
-        }
-    }
-    .status-note + .workspace-head {
-        margin-top: 24px;
     }
     .panel-heading > div {
         min-width: 0;
@@ -288,9 +272,6 @@
         }
         .list-return svg {
             transform: rotate(180deg);
-        }
-        .workspace-head {
-            margin-bottom: 16px;
         }
     }
     @media (width < 560px) {
