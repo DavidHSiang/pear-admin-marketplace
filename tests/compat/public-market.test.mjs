@@ -140,7 +140,7 @@ marketTest('filters-invalid', async ({ page }) => {
     const invalid = [
         { format: 2, plugins: [] },
         { format: 1, plugins: [dict, dict] },
-        { format: 1, plugins: new Array(257).fill(dict) },
+        { format: 1, plugins: Array.from({ length: 257 }, () => dict) },
         { format: 1, plugins: [], padding: '好'.repeat(350000) },
     ];
     for (const file of [
