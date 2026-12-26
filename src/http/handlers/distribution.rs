@@ -47,8 +47,12 @@ pub async fn show(request: Request) -> laravel::Result<Response> {
         return Ok(unavailable(StatusCode::NOT_FOUND));
     };
     let verified = verified_package(&package).await;
+    let count = request.method() == Method::GET && verified.is_some();
     let allowed = laravel::db::transaction(async |tx| {
         let enabled = withdrawal::download_allowed(tx, &package).await?;
+        if enabled && count {
+            crate::models::downloads::record(tx, package.id).await?;
+        }
         Ok(enabled)
     })
     .await;
