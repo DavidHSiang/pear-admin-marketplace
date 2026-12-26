@@ -18,6 +18,7 @@ pub fn configure() -> ApplicationBuilder {
             ("FEATURE_STORE", "memory"),
             ("INERTIA_SSR", "false"),
             ("MAIL_MAILER", "log"),
+            ("MARKET_DISABLE_DIR", ""),
             ("OTEL_SDK_DISABLED", "true"),
             ("QUEUE_CONNECTION", "sync"),
             ("SEARCH_ENGINE", "database"),

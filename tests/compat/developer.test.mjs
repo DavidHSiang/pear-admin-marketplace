@@ -61,6 +61,58 @@ async function startVersion(market, page) {
     return { path, head, base: path + '/versions/' + id + '/revisions' };
 }
 
+// An oversized request can be rejected before its first body byte. Do not race 413 with a socket write.
+async function overLimit(page, path, limitMiB) {
+    const cookies = await page.context().cookies();
+    const xsrf = cookies.find((c) => c.name === 'XSRF-TOKEN');
+    assert.ok(xsrf);
+    return new Promise((resolve, reject) => {
+        const req = request(
+            new URL(path, page.url()),
+            {
+                method: 'POST',
+                agent: false,
+                timeout: 8000,
+                headers: {
+                    Cookie: cookies.map((c) => c.name + '=' + c.value).join('; '),
+                    'X-XSRF-TOKEN': decodeURIComponent(xsrf.value),
+                    'Content-Type': 'multipart/form-data; boundary=pear',
+                    'Content-Length': limitMiB * 1024 * 1024 + 1,
+                    Expect: '100-continue',
+                    Accept: 'application/json',
+                },
+            },
+            (res) => {
+                res.resume();
+                resolve(res.statusCode);
+                req.destroy();
+            },
+        );
+        req.once('continue', () => {
+            const start =
+                '--pear\r\nContent-Disposition: form-data; name="package"; filename="oversize.zip"\r\nContent-Type: application/zip\r\n\r\n';
+            const end = '\r\n--pear--\r\n';
+            req.write(start);
+            let pending = limitMiB * 1024 * 1024 + 1 - start.length - end.length;
+            const chunk = Buffer.alloc(64 * 1024);
+            function write() {
+                if (req.destroyed) return;
+                if (pending <= chunk.length) {
+                    req.write(chunk.subarray(0, pending));
+                    req.end(end);
+                    return;
+                }
+                pending -= chunk.length;
+                req.write(chunk, () => setImmediate(write));
+            }
+            setTimeout(write, 150);
+        });
+        req.once('timeout', () => req.destroy(Error('未收到超限请求响应')));
+        req.once('error', reject);
+        req.flushHeaders();
+    });
+}
+
 async function postForm(page, url, multipart) {
     const cookie = (await page.context().cookies()).find((c) => c.name === 'XSRF-TOKEN');
     assert.ok(cookie, '缺少 CSRF Cookie');
@@ -155,8 +207,8 @@ test('developer-form-limits', { timeout: 300000 }, async () => {
                 driver: 'sqlite',
                 package: { name: zip.name, mimeType: 'application/zip', buffer: bytes },
             });
-        assert.equal((await send('/developer/plugins', Buffer.alloc(17 * 1024 * 1024))).status(), 413);
-        assert.equal((await send(base, Buffer.alloc(65 * 1024 * 1024))).status(), 413);
+        assert.equal(await overLimit(page, '/developer/plugins', 16), 413);
+        assert.equal(await overLimit(page, base, 65), 413);
         assert.equal((await send(base, Buffer.alloc(64 * 1024 * 1024 + 1))).status(), 422);
         assert.equal(revision(market).id, head);
         const result = await send(base, zip.bytes);
