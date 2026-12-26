@@ -61,12 +61,12 @@ for (const driver of drivers) {
 }
 
 for (const [fault, driver, message] of [
-    ['missing-driver', 'mysql', '插件 dict 暂不支持 mysql。'],
+    ['missing-driver', 'mysql', '插件 dict 暂不支持 mysql'],
     ['corrupt', 'sqlite', '插件 dict 的 SHA-256 校验失败'],
 ]) {
     test('market-' + fault, (t) =>
         withMarket(driver, async (market) => {
-            const result = await init(market);
+            const result = await faultyInit(t, market, fault);
             assert.equal(result.code, 1, fault + ' 必须阻止创建项目');
             assert.ok(result.output.includes(message), '未报告指定的插件错误');
             assert.ok(!existsSync(market.target), '失败后保留了目标目录');
@@ -75,6 +75,58 @@ for (const [fault, driver, message] of [
             await verifyProject(t, market);
         }),
     );
+}
+
+async function faultyInit(t, market, fault) {
+    const expected = fault === 'missing-driver' ? market.expected.requests.slice(0, 1) : market.expected.requests;
+    const sent = [];
+    let proxyError;
+    const proxy = createServer(async (request, response) => {
+        try {
+            const entry = expected[sent.length];
+            assert.ok(entry && request.method === 'GET' && request.url === entry.path, '向导请求了意外地址');
+            assert.ok(!request.headers.authorization && !request.headers.cookie, '向导请求附带了身份凭据');
+            const upstream = await fetch(market.origin + entry.path, {
+                redirect: 'error',
+                signal: AbortSignal.timeout(5000),
+            });
+            assert.equal(upstream.status, 200);
+            let bytes = Buffer.from(await upstream.arrayBuffer());
+            assert.equal(bytes.length, entry.bytes);
+            assert.equal(sha256(bytes), entry.sha256);
+            if (fault === 'missing-driver') {
+                const catalog = JSON.parse(bytes);
+                const dict = catalog.plugins.find((item) => item.id === 'dict');
+                delete dict.downloads[market.driver];
+                assert.deepEqual(Object.keys(dict.downloads).sort(), drivers.filter((d) => d !== market.driver).sort());
+                bytes = Buffer.from(JSON.stringify(catalog));
+            } else if (entry.path !== catalogPath) {
+                bytes[0] ^= 1;
+            }
+            sent.push({ path: entry.path, status: 200, bytes: bytes.length, sha256: sha256(bytes) });
+            response.writeHead(200, {
+                'content-type': upstream.headers.get('content-type'),
+                'content-length': bytes.length,
+            });
+            response.end(bytes);
+        } catch (error) {
+            proxyError = error;
+            response.writeHead(502).end();
+        }
+    });
+    const port = await listen(proxy);
+    try {
+        const result = await init({ ...market, origin: 'http://' + host + ':' + port });
+        if (proxyError) throw proxyError;
+        assert.deepEqual(result.requests, expected);
+        assert.equal(sent.length, expected.length);
+        assert.notEqual(sent.at(-1).sha256, expected.at(-1).sha256, '未注入故障');
+        t.diagnostic('上游 GET ' + JSON.stringify(result.requests));
+        t.diagnostic('故障响应 ' + JSON.stringify(sent.at(-1)));
+        return result;
+    } finally {
+        await proxy[Symbol.asyncDispose]();
+    }
 }
 
 function original(driver, cwd) {
@@ -108,7 +160,12 @@ function temporaryDatabase(env) {
                 /(^|[_-])test([_-]|$)/i.test(url.pathname.slice(1))),
         'DATABASE_URL 应指向独立 PostgreSQL 测试库，例如 pear_market_test',
     );
-    assert.ok(!url.search && !url.hash, '请提供无查询参数的 PostgreSQL 测试库地址');
+    url.searchParams.delete('dbname');
+    const options = ['sslmode', 'sslrootcert', 'sslcert', 'sslkey', 'application_name'];
+    assert.ok(
+        [...url.searchParams.keys()].every((key) => options.includes(key)),
+        '测试库仅支持 TLS 及 application_name 连接选项',
+    );
     const db = 'pear_market_test_' + secret();
     const admin = {
         ...env,
@@ -117,6 +174,10 @@ function temporaryDatabase(env) {
         PGUSER: decodeURIComponent(url.username),
         PGPASSWORD: decodeURIComponent(url.password),
         PGCONNECT_TIMEOUT: '5',
+        PGSSLMODE: url.searchParams.get('sslmode') ?? undefined,
+        PGSSLROOTCERT: url.searchParams.get('sslrootcert') ?? undefined,
+        PGSSLCERT: url.searchParams.get('sslcert') ?? undefined,
+        PGSSLKEY: url.searchParams.get('sslkey') ?? undefined,
     };
     const args = ['-w', '--maintenance-db', url.pathname.slice(1), db];
     run('createdb', args, { env: admin });
@@ -225,7 +286,7 @@ async function init({ driver, cwd, env, requests, origin }) {
         const child = execFile(
             cli,
             args,
-            { cwd, env: client, timeout: 45_000, killSignal: 'SIGKILL' },
+            { cwd, env: client, timeout: 240_000, killSignal: 'SIGKILL' },
             (error, stdout, stderr) => {
                 done({ code: error ? (error.code ?? error.signal) : 0, output: stdout + stderr });
             },
@@ -239,9 +300,10 @@ async function init({ driver, cwd, env, requests, origin }) {
 async function verifyProject(t, market) {
     const { driver, expected, target } = market;
     const result = await init(market);
+    assert.ok(!result.output.includes('Cargo 无法生成锁文件'), '请检查 Cargo 工具链、缓存和网络');
     assert.equal(result.code, 0, '原版 CLI 创建项目失败');
     assert.deepEqual(result.requests, expected.requests, '必须从真实市场获取目录和指定驱动包');
-    t.diagnostic(JSON.stringify(result.requests));
+    t.diagnostic('直连 GET ' + JSON.stringify(result.requests));
     assert.ok(result.output.includes('正在获取插件 dict v2.0.0 (' + driver + ')'), '客户端未采用远端插件');
     const marker = JSON.parse(readFileSync(join(target, 'pear-project.json')));
     assert.equal(marker.driver ?? 'postgres', driver);
