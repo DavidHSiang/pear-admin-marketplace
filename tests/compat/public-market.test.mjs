@@ -1,0 +1,170 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
+import { after, before, test } from 'node:test';
+import { chromium } from 'playwright-core';
+import { archive, catalogPath, run, sha256, withMarket } from './market.mjs';
+
+const entry = '/marketplace/index.html';
+const catalog = JSON.parse(run('unzip', ['-p', archive, 'catalog.json']));
+const dict = catalog.plugins.find((item) => item.id === 'dict');
+let browser;
+
+before(async () => {
+    execFileSync('npm', ['run', 'build'], { stdio: 'inherit' });
+    const executablePath = process.env.CHROMIUM_PATH ?? chromium.executablePath();
+    browser = await chromium.launch(existsSync(executablePath) ? { executablePath } : { channel: 'chrome' });
+    console.log('Chromium ' + browser.version());
+});
+after(async () => {
+    await browser?.close();
+});
+
+function marketTest(name, visit) {
+    test('market-' + name, () =>
+        withMarket('sqlite', async ({ origin, requests }) => {
+            const page = await browser.newPage({
+                baseURL: origin,
+                locale: 'zh-CN',
+                viewport: { width: 1280, height: 820 },
+            });
+            page.setDefaultTimeout(5000);
+            const errors = [];
+            page.on('pageerror', (error) => errors.push(error.message));
+            const link = (name) => page.getByRole('link', { name, exact: true });
+            const button = (name) => page.getByRole('button', { name, exact: true });
+            const search = page.getByRole('searchbox', { name: '搜索名称或 ID' });
+            const db = page.getByRole('combobox', { name: '项目数据库' });
+            const titles = () => page.locator('article h2').allTextContents();
+            try {
+                await visit({ page, origin, requests, link, button, search, db, titles });
+                assert.deepEqual(errors, []);
+            } finally {
+                await page.close();
+            }
+        }),
+    );
+}
+
+async function download(page, control, item, keyboard = false) {
+    const pending = page.waitForEvent('download');
+    if (keyboard) await control.press('Enter');
+    else await control.click();
+    const file = await pending;
+    assert.equal(file.url(), new URL('/marketplace/' + item.file, page.url()).href);
+    assert.equal(file.suggestedFilename(), item.file.split('/').at(-1));
+    const bytes = readFileSync(await file.path());
+    assert.equal(bytes.length, item.size);
+    assert.equal(sha256(bytes), item.sha256);
+    assert.deepEqual(bytes, run('unzip', ['-p', archive, item.file]));
+}
+
+marketTest('filters', async ({ page, origin, requests, search, db, titles, button, link }) => {
+    await page.context().addCookies([{ name: 'irrelevant', value: 'test', url: origin }]);
+    const [request, response] = await Promise.all([
+        page.waitForRequest('**' + catalogPath),
+        page.goto(entry, { waitUntil: 'domcontentloaded' }),
+    ]);
+    assert.equal(response.status(), 200);
+    await page.getByText('数据字典', { exact: true }).waitFor();
+    assert.equal(await request.headerValue('cookie'), null);
+    assert.deepEqual(
+        await titles(),
+        catalog.plugins.map((item) => item.name),
+    );
+    assert.equal(await search.count(), 1, '公开市场应提供名称或 ID 搜索');
+    await search.fill('字典');
+    assert.deepEqual(await titles(), ['数据字典']);
+    await search.fill(' DICT ');
+    await button('业务功能').click();
+    await db.selectOption('sqlite');
+    assert.deepEqual(await titles(), ['数据字典']);
+    const query = new URL(page.url()).searchParams;
+    assert.equal(query.get('q').trim(), 'DICT');
+    assert.equal(query.get('db'), 'sqlite');
+    assert.equal(query.get('category'), 'business');
+    await button('开发示例').click();
+    await page.getByText('没有匹配的插件').waitFor();
+    assert.deepEqual(await titles(), []);
+    await button('清除筛选').click();
+    assert.equal(await search.evaluate((el) => el === document.activeElement), true);
+    assert.equal(await db.inputValue(), '');
+    assert.equal((await titles()).length, 10);
+    await search.fill('dict');
+    await db.selectOption('sqlite');
+    assert.deepEqual(
+        requests.map((r) => r.path),
+        [catalogPath],
+    );
+    await download(page, link('下载 ZIP · 数据字典 · SQLite'), dict.downloads.sqlite);
+    assert.deepEqual(
+        requests.map((r) => r.path),
+        [catalogPath, '/marketplace/' + dict.downloads.sqlite.file],
+    );
+    await page.reload();
+    await link('下载 ZIP · 数据字典 · SQLite').waitFor();
+    assert.deepEqual(await titles(), ['数据字典']);
+});
+
+marketTest('filters-recovery', async ({ page, search, db, titles, button }) => {
+    const gate = Promise.withResolvers();
+    let attempt = 0;
+    await page.route('**' + catalogPath, async (route) => {
+        attempt++;
+        if (attempt === 1) {
+            await gate.promise;
+            return route.abort();
+        }
+        if (attempt === 2) return route.fulfill({ json: { format: 1, plugins: [] } });
+        const plugin = { ...dict, id: 'newWidget', name: '新工具', downloads: { sqlite: dict.downloads.sqlite } };
+        return route.fulfill({ json: { format: 1, plugins: [plugin] } });
+    });
+    await page.goto(entry + '?q=NewWidget&db=mysql');
+    await page.getByText('正在加载插件…').waitFor();
+    assert.equal(await page.locator('[aria-busy=true]').count(), 1);
+    gate.resolve();
+    await page.getByText('插件目录加载失败').waitFor();
+    await button('重试').click();
+    await page.getByText('暂无上架插件').waitFor();
+    await button('刷新目录').click();
+    await page.getByText('没有匹配的插件').waitFor();
+    assert.equal(await search.inputValue(), 'NewWidget');
+    assert.equal(await db.inputValue(), 'mysql');
+    await button('清除筛选').click();
+    assert.deepEqual(await titles(), ['新工具']);
+    await page.locator('article').getByText('SQLite').waitFor();
+    assert.equal(attempt, 3);
+});
+
+marketTest('filters-invalid', async ({ page }) => {
+    const invalid = [
+        { format: 2, plugins: [] },
+        { format: 1, plugins: [dict, dict] },
+        { format: 1, plugins: new Array(257).fill(dict) },
+        { format: 1, plugins: [], padding: '好'.repeat(350000) },
+    ];
+    for (const file of [
+        'https://example.invalid/evil.zip',
+        '/packages/sqlite/a.zip',
+        'packages/mysql/a.zip',
+        'packages/sqlite/../evil.zip',
+        'packages/sqlite/%2e%2e/a.zip',
+        'packages/sqlite/a.zip#x',
+        'packages/sqlite/a.zip?x',
+        'packages/sqlite/a$(whoami).zip',
+    ]) {
+        invalid.push({ format: 1, plugins: [{ ...dict, downloads: { sqlite: { ...dict.downloads.sqlite, file } } }] });
+    }
+    for (const change of [{ size: -1 }, { size: 1.2 }, { sha256: 'bad' }]) {
+        invalid.push({
+            format: 1,
+            plugins: [{ ...dict, downloads: { sqlite: { ...dict.downloads.sqlite, ...change } } }],
+        });
+    }
+    for (const response of invalid) {
+        await page.route('**' + catalogPath, (route) => route.fulfill({ json: response }), { times: 1 });
+        await page.goto(entry + '?db=sqlite');
+        await page.getByRole('alert').getByText('插件目录加载失败').waitFor();
+        assert.equal(await page.locator('a[download]').count(), 0);
+    }
+});
