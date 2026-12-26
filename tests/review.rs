@@ -165,3 +165,64 @@ async fn only_independent_verified_reviewers_see_the_submitted_head(app: Applica
     app.get(&detail).acting_as(&owner).await.assert_not_found();
     Ok(())
 }
+
+#[laravel::test(app=isolated_storage)]
+async fn returning_and_resubmitting_preserves_original_reason_and_public_snapshot(
+    app: Application,
+) -> laravel::Result<()> {
+    let original = baseline().await?;
+    let author = Author::new().await?;
+    let first = author.submit(&app, "1.0", &["sqlite"]).await?;
+    let id = first.id;
+    let path = format!("/reviews/{id}/returns");
+    let reviewer = reviewer().await?;
+    app.post(&path).acting_as(&author.user).await.assert_forbidden();
+    for reason in ["  \n ", &"字".repeat(2001)] {
+        app.post(&path)
+            .acting_as(&reviewer)
+            .form([("reason", reason)])
+            .await
+            .assert_invalid(&["reason"]);
+    }
+    let reason = "请确认数据库支持范围。";
+    app.post(&path)
+        .acting_as(&reviewer)
+        .form([("reason", reason)])
+        .await
+        .assert_redirect_to("/reviews");
+    app.assert_database_has(
+        "audit_events",
+        json!({"action":"returned","actor_id":reviewer.id,"revision_id":id,"reason":reason,"generation":1}),
+    )
+    .await;
+    app.get(format!("/reviews/{id}"))
+        .acting_as(&reviewer)
+        .await
+        .assert_not_found();
+    app.get(author.workspace())
+        .acting_as(&author.user)
+        .await
+        .assert_inertia()
+        .equals("versions.0.revisions.0.return_reason", reason);
+    let next = author.submit(&app, "1.0", &["sqlite"]).await?;
+    assert_eq!(next.parent_revision_id, Some(id));
+    app.post(&path)
+        .acting_as(&reviewer)
+        .form([("reason", "覆盖旧原因")])
+        .await
+        .assert_invalid(&["preview"]);
+    app.get("/reviews")
+        .acting_as(&reviewer)
+        .await
+        .assert_inertia()
+        .equals("queue.0.id", next.id);
+    app.assert_database_has(
+        "plugin_revisions",
+        json!({"id":id,"state":"returned","return_reason":reason}),
+    )
+    .await;
+    app.assert_database_count("submission_events", 2).await;
+    app.assert_database_count("audit_events", 2).await;
+    assert_eq!(snapshot::current().await?.unwrap().id, original);
+    Ok(())
+}

@@ -36,6 +36,7 @@ pub fn routes(route: &mut Router) {
                 route.middleware(reviews::require_reviewer).group(|route| {
                     route.get("/reviews", reviews::index);
                     route.get("/reviews/{revision}", reviews::show);
+                    route.post("/reviews/{revision}/returns", reviews::returns::store);
                 });
                 route.get("/operations", operations::index);
                 route.post("/operations/withdrawals", operations::withdrawals::store);

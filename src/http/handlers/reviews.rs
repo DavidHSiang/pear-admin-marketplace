@@ -42,3 +42,23 @@ async fn workspace(user: User, selected: Option<u64>) -> laravel::Result<Page> {
     let user = json!({"id":user.id,"name":user.name,"email":user.email,"role":user.role});
     Ok(inertia::render("Reviews", props! {user,queue,detail}))
 }
+
+pub mod returns {
+    use super::*;
+
+    #[laravel::input]
+    #[validate(authenticated)]
+    pub struct Feedback {
+        #[validate(required.message("请填写退回原因。"),max_length(2000).message("退回原因请控制在 2000 字以内。"))]
+        reason: String,
+    }
+
+    pub async fn store(
+        Authenticated(user): Authenticated<User>,
+        Params(id): Params<u64>,
+        Valid(input): Valid<Feedback>,
+    ) -> laravel::Result<Redirect> {
+        review::send_back(&user, id, &input.reason).await?;
+        Ok(redirect!(super::index).with("status", "已退回给作者，原有版本保持不变。"))
+    }
+}
