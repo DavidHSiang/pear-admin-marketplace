@@ -1,3 +1,5 @@
+#[path = "developer/plugins.rs"]
+mod plugins;
 #[path = "developer/roles.rs"]
 mod roles;
 
