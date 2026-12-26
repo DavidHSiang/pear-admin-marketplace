@@ -1,3 +1,6 @@
+#[path = "developer/roles.rs"]
+mod roles;
+
 use app::models::User;
 use laravel::{auth::VerificationEmail, mail, testing::prelude::*};
 
