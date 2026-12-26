@@ -60,6 +60,23 @@ for (const driver of drivers) {
     test('market-' + driver, (t) => withMarket(driver, (market) => verifyProject(t, market)));
 }
 
+for (const [fault, driver, message] of [
+    ['missing-driver', 'mysql', '插件 dict 暂不支持 mysql。'],
+    ['corrupt', 'sqlite', '插件 dict 的 SHA-256 校验失败'],
+]) {
+    test('market-' + fault, (t) =>
+        withMarket(driver, async (market) => {
+            const result = await init(market);
+            assert.equal(result.code, 1, fault + ' 必须阻止创建项目');
+            assert.ok(result.output.includes(message), '未报告指定的插件错误');
+            assert.ok(!existsSync(market.target), '失败后保留了目标目录');
+            assert.ok(!readdirSync(market.cwd).some((name) => name.startsWith('.pear-init-')), '未清理生成暂存目录');
+            t.diagnostic(message + '，目标目录和暂存目录均不存在');
+            await verifyProject(t, market);
+        }),
+    );
+}
+
 function original(driver, cwd) {
     const catalog = run('unzip', ['-p', archive, 'catalog.json']);
     assert.equal(catalog.length, 9298);
