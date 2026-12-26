@@ -4,6 +4,8 @@ Pear Admin 的独立免费插件市场。目标是让开发者提交一个版本
 
 **当前进度**　已初始化 Laravel for Rust 应用。运行后可见框架欢迎页，市场页面、目录接口、投稿和审核尚未实现。
 
+[查看实施计划、兼容基准与各阶段验收标准](docs/IMPLEMENTATION.md)
+
 ## 本地启动
 
 建议使用 Rust 1.99 或更新版本、Node.js 24 和 PostgreSQL 18。以下步骤在仓库根目录执行。
@@ -39,4 +41,4 @@ npm run build
 
 ## 与脚手架的分工
 
-[pear-admin-laravel](https://github.com/DavidHSiang/pear-admin-laravel) 负责开发和打包插件、生成项目及运行插件。本仓库负责规划目录、版本分发、开发者中心和审核台，两边通过 v2.2.0 已支持的 `catalog.json` 和 ZIP 文件对接。现有静态市场仍可使用。
+[pear-admin-laravel](https://github.com/DavidHSiang/pear-admin-laravel) 负责开发和打包插件、生成项目及运行插件。本仓库负责目录、版本分发、开发者中心和审核台，两边通过 v2.2.0 已支持的 `catalog.json` 和 ZIP 文件对接。现有静态市场仍可使用。
