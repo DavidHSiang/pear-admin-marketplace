@@ -54,7 +54,7 @@ async fn database_changes() -> String {
 #[laravel::test]
 async fn dry_run_reports_each_package_without_writing(_app: Application) {
     let dir = tempfile::tempdir().unwrap();
-    let storage = dir.path().join("storage/app/private");
+    let storage = dir.path().join("storage/app/marketplace");
     fs::create_dir_all(&storage).unwrap();
     let original = official_archive().canonicalize().unwrap();
     let invalid = dir.path().join("tampered.zip");
@@ -76,7 +76,7 @@ async fn dry_run_reports_each_package_without_writing(_app: Application) {
                 &release::sha256(dir.path().as_os_str().as_encoded_bytes())[..32],
             )
             .env("DATABASE_URL", format!("{base}/{database}"))
-            .env("MARKETPLACE_STORAGE", &storage)
+            .env("MARKET_STORAGE", &storage)
             .arg("marketplace:import")
             .arg(path)
             .arg("--dry-run")
