@@ -536,3 +536,51 @@ marketTest('locked-invalid', async ({ page, requests, button }) => {
     await button('清除筛选').click();
     assert.equal(new URL(page.url()).searchParams.has('db'), false);
 });
+
+marketTest('keyboard-reflow', async ({ page, search, db, link }) => {
+    // A 1280 × 820 display at 200% has a 640 × 410 CSS pixel viewport.
+    const session = await page.context().newCDPSession(page);
+    await session.send('Emulation.setDeviceMetricsOverride', {
+        width: 640,
+        height: 410,
+        deviceScaleFactor: 2,
+        mobile: false,
+    });
+    await page.goto('/');
+    await search.fill('dict');
+    await db.selectOption('mysql');
+    await noOverflow(page);
+    await link('数据字典').press('Enter');
+    await page.locator('h1:focus').waitFor();
+    await noOverflow(page);
+    await download(page, link('下载 ZIP · 数据字典 · MySQL'), dict.downloads.mysql, true);
+});
+
+marketTest('detail-order', async ({ page, link }) => {
+    const plugin = (id, required = [], optional = []) => ({
+        ...dict,
+        id,
+        name: id,
+        required,
+        optional,
+        downloads: { sqlite: { ...dict.downloads.sqlite, file: 'packages/sqlite/' + id + '.zip' } },
+    });
+    const plugins = [
+        plugin('root', ['first', 'second']),
+        plugin('first', [], ['second']),
+        plugin('second', ['shared']),
+        plugin('shared'),
+        plugin('circle', ['loop']),
+        plugin('loop', ['circle']),
+    ];
+    await page.route('**' + catalogPath, (route) => route.fulfill({ json: { format: 1, plugins } }));
+    await page.goto(entry + '?db=sqlite#plugin/root');
+    await link('下载 ZIP · root · SQLite').waitFor();
+    assert.deepEqual(await page.locator('.enable-order li').allTextContents(), ['shared', 'second', 'first', 'root']);
+    await page.goto(entry + '?db=sqlite#plugin/circle');
+    await page
+        .getByRole('alert')
+        .filter({ hasText: /循环依赖/ })
+        .waitFor();
+    assert.equal(await page.locator('a[download]').count(), 0);
+});
