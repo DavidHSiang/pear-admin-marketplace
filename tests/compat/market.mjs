@@ -131,6 +131,9 @@ async function withMarket(driver, check, config = {}) {
             join(cwd, 'registry'),
             'dir',
         );
+        for (const folder of ['resources', 'public']) {
+            symlinkSync(resolve(import.meta.dirname, '../..', folder), join(cwd, folder), 'dir');
+        }
         const expected = original(driver, cwd);
         db = temporaryDatabase(env);
         const socket = createServer();

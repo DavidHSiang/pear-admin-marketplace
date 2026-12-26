@@ -1,0 +1,251 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { readFileSync, statSync } from 'node:fs';
+import { createServer, request } from 'node:http';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { chromium } from 'playwright-core';
+import { drivers, host, listen, sha256, verifyProject, withMarket } from './market.mjs';
+
+const config = JSON.parse(readFileSync(process.env.PEAR_EMBED_CONFIG, 'utf8'));
+const labels = { postgres: 'PostgreSQL', mysql: 'MySQL', sqlite: 'SQLite' };
+const proxyOrigin = 'http://' + host + ':' + config.port;
+const endpoint = proxyOrigin + '/marketplace/index.html';
+const route = '/system/marketplace/';
+const allowed = drivers.map((driver) => {
+    const { origin } = config[driver];
+    assert.match(origin, /^http:\/\/localhost:\d+$/, '只使用隔离测试后台的 localhost 端口');
+    return origin;
+});
+
+function proxyTo(upstream) {
+    const server = createServer((req, res) => {
+        if (req.headers.host !== new URL(proxyOrigin).host || !req.url.startsWith('/') || req.method !== 'GET') {
+            return res.writeHead(400).end();
+        }
+        if (req.url === '/probe') {
+            // No cookie values leave the proxy. Compare first-party and embedded browser behavior.
+            return res
+                .writeHead(200, { 'content-type': 'text/html', 'cache-control': 'no-store' })
+                .end(req.headers.cookie?.includes('thirdparty=1') ? 'present' : 'absent');
+        }
+        const incoming = request(
+            upstream,
+            {
+                path: req.url,
+                headers: { host: req.headers.host, accept: req.headers.accept || '*/*' },
+            },
+            (source) => {
+                const headers = [...source.rawHeaders];
+                if (server.conflict) headers.push('X-Frame-Options', 'SAMEORIGIN');
+                res.writeHead(source.statusCode, headers);
+                source.pipe(res);
+            },
+        );
+        incoming.on('error', () => res.writeHead(502).end());
+        incoming.end();
+    });
+    return server;
+}
+
+function policy(headers, embed) {
+    const values = (name) => headers.filter((h) => h.name.toLowerCase() === name).map((h) => h.value);
+    const csp = values('content-security-policy');
+    assert.equal(csp.length, 1, 'CSP 应由单一配置控制');
+    const frames = csp[0]
+        .split(';')
+        .map((s) => s.trim())
+        .find((s) => s.startsWith('frame-ancestors '));
+    assert.ok(frames, '缺少 frame-ancestors');
+    if (embed) {
+        assert.deepEqual(values('x-frame-options'), [], '反代不能增加冲突的 X-Frame-Options');
+        assert.deepEqual(frames.split(/\s+/).slice(1).sort(), [...allowed].sort());
+    } else {
+        assert.equal(frames, "frame-ancestors 'none'");
+        assert.deepEqual(values('x-frame-options'), ['DENY']);
+    }
+    assert.deepEqual(values('x-content-type-options'), ['nosniff']);
+}
+
+async function session(ctx, origin, file) {
+    const cookie = readFileSync(file, 'utf8').trim();
+    assert.equal(statSync(file).mode & 0o077, 0, '请仅允许当前用户读取测试会话');
+    await ctx.addCookies([{ name: 'pear_visual_fixture', value: cookie, url: origin, httpOnly: true }]);
+}
+
+async function downloadDict(page, root, driver, expected) {
+    const search = root.getByRole('searchbox', { name: '搜索名称或 ID' });
+    await search.fill('dict');
+    const detail = root.getByRole('link', { name: '数据字典', exact: true });
+    await detail.focus();
+    await detail.press('Enter');
+    const link = root.getByRole('link', { name: '下载 ZIP · 数据字典 · ' + labels[driver], exact: true });
+    await link.waitFor();
+    const url = new URL(await link.getAttribute('href'), endpoint);
+    assert.equal(url.origin, proxyOrigin);
+    assert.equal(url.pathname, expected.path);
+    const [download] = await Promise.all([page.waitForEvent('download'), link.press('Enter')]);
+    const data = readFileSync(await download.path());
+    assert.equal(data.length, expected.bytes);
+    assert.equal(sha256(data), expected.sha256);
+}
+
+async function loginAndEmbed(browser, entry, driver, expected) {
+    const { origin, admin, limited } = config[driver];
+    const ctx = await browser.newContext({ viewport: { width: 1400, height: 900 } });
+    try {
+        const redirect = async () => ctx.request.get(origin + route, { maxRedirects: 0 });
+        const anon = await redirect();
+        assert.equal(anon.status(), 302);
+        assert.match(anon.headers().location, /passport\/login/);
+        await session(ctx, origin, limited);
+        assert.equal((await redirect()).status(), 403);
+        await session(ctx, origin, admin);
+        const authorized = await redirect();
+        assert.equal(authorized.status(), 302);
+        assert.equal(authorized.headers().location, entry);
+        const page = await ctx.newPage();
+        page.setDefaultTimeout(10000);
+        const cdp = await ctx.newCDPSession(page);
+        await cdp.send('Network.enable');
+        await cdp.send('Network.setCookieControls', {
+            enableThirdPartyCookieRestriction: true,
+            disableThirdPartyCookieMetadata: true,
+            disableThirdPartyCookieHeuristics: true,
+        });
+        await ctx.addCookies([{ name: 'thirdparty', value: '1', url: proxyOrigin, secure: true, sameSite: 'None' }]);
+        await page.goto(proxyOrigin + '/probe');
+        assert.equal(await page.locator('body').innerText(), 'present');
+        await page.goto(origin);
+        await page.reload();
+        await page.evaluate((src) => {
+            const probe = document.createElement('iframe');
+            probe.src = src;
+            probe.id = 'cookie-check';
+            document.body.append(probe);
+        }, proxyOrigin + '/probe');
+        await page.frameLocator('#cookie-check').getByText('absent').waitFor();
+        await page.locator('#cookie-check').evaluate((el) => el.remove());
+        const item = page.locator('#side a[menu-url="/system/marketplace/"]');
+        await item.waitFor({ state: 'attached' });
+        await item.evaluate((el) => el.click());
+        const selector = 'iframe[src*="/system/marketplace/"]';
+        const embedded = page.frameLocator(selector);
+        const lock = embedded.getByText('项目数据库 · ' + labels[driver], { exact: true });
+        await lock.waitFor();
+        assert.equal(await embedded.getByRole('combobox').count(), 0);
+        const frame = page.frames().find((f) => f.url() === entry);
+        assert.ok(frame, '导向地址未锁定目标库');
+        if (process.env.PEAR_EVIDENCE)
+            await page.screenshot({ path: join(process.env.PEAR_EVIDENCE, driver + '-host.png') });
+        await page.locator(selector).evaluate((el) => el.style.setProperty('width', '480px', 'important'));
+        await frame.goto(entry);
+        await lock.waitFor();
+        assert.ok(
+            await frame.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1 && innerWidth <= 480),
+        );
+        const search = embedded.getByRole('searchbox', { name: '搜索名称或 ID' });
+        await search.fill('not-a-plugin');
+        await embedded.getByRole('button', { name: '清除筛选' }).first().press('Enter');
+        assert.equal(await search.inputValue(), '');
+        if (process.env.PEAR_EVIDENCE)
+            await page.locator(selector).screenshot({ path: join(process.env.PEAR_EVIDENCE, driver + '-narrow.png') });
+        await downloadDict(page, embedded, driver, expected);
+    } finally {
+        await ctx.close();
+    }
+}
+
+async function verifyFrames(browser, entry) {
+    const sandbox = createServer((_, res) =>
+        res.writeHead(200, { 'content-type': 'text/html' }).end('<body>untrusted</body>'),
+    );
+    const ctx = await browser.newContext();
+    try {
+        const port = await listen(sandbox);
+        const outsider = 'http://localhost:' + port;
+        const authorized = allowed[0] + '/test-embed-shell';
+        // Keep an allowed intermediate origin while changing just the top ancestor.
+        await ctx.route(authorized, (r) => r.fulfill({ contentType: 'text/html', body: '<body>test frame</body>' }));
+        const page = await ctx.newPage();
+        page.setDefaultTimeout(6000);
+        async function insert(parent, src) {
+            await parent.evaluate(
+                (src) =>
+                    new Promise((resolve) => {
+                        const iframe = document.createElement('iframe');
+                        iframe.src = src;
+                        iframe.onload = () => resolve();
+                        document.body.appendChild(iframe);
+                    }),
+                src,
+            );
+        }
+        async function rejected(top, src, nested = false) {
+            await page.goto(top);
+            if (nested) await insert(page, authorized);
+            const parent = nested ? page.frames().find((f) => f.url() === authorized) : page.mainFrame();
+            assert.ok(parent);
+            const denial = page.waitForEvent('console', {
+                predicate: (m) => m.type() === 'error' && /frame-ancestors/.test(m.text()),
+            });
+            await Promise.all([denial, insert(parent, src)]);
+            assert.ok(!page.frames().some((f) => f.url() === src), '未授权页面不应加载');
+        }
+        await rejected(outsider, entry);
+        await rejected(outsider, entry, true);
+        await rejected(authorized, proxyOrigin + '/?embed=1&db=sqlite');
+        await rejected(authorized, endpoint + '?embed=1&embed=1&db=sqlite');
+        await rejected(authorized, endpoint);
+        await page.goto(authorized);
+        await insert(page, endpoint + '?embed=1&db=unsupported');
+        const error = page.frameLocator('iframe');
+        await error
+            .getByText(/数据库/)
+            .first()
+            .waitFor();
+        assert.equal(await error.locator('a[download],input,button,select').count(), 0);
+        assert.equal(await error.getByRole('link').count(), 0);
+    } finally {
+        await ctx.close();
+        if (sandbox.listening) await sandbox[Symbol.asyncDispose]();
+    }
+}
+
+for (const driver of drivers) {
+    test('embed-' + driver, { timeout: 300000 }, async (t) => {
+        await withMarket(
+            driver,
+            async (market) => {
+                const entry = endpoint + '?db=' + driver + '&embed=1';
+                const expected = market.expected.requests[1];
+                const proxy = proxyTo(market.origin);
+                const browser = await chromium.launch();
+                try {
+                    proxy.listen(config.port, host);
+                    await once(proxy, 'listening');
+                    const page = await browser.newPage();
+                    page.setDefaultTimeout(10000);
+                    const read = async (path) => (await page.request.get(path, { maxRedirects: 0 })).headersArray();
+                    proxy.conflict = true;
+                    const conflicting = await read(entry);
+                    assert.throws(() => policy(conflicting, true), /冲突/);
+                    proxy.conflict = false;
+                    policy(await read(entry), true);
+                    policy(await read(proxyOrigin + '/?db=sqlite&embed=1'), false);
+                    await page.goto(endpoint);
+                    await page.getByLabel('项目数据库').selectOption(driver);
+                    await downloadDict(page, page, driver, expected);
+                    await loginAndEmbed(browser, entry, driver, expected);
+                    if (driver === 'sqlite') await verifyFrames(browser, entry);
+                    await verifyProject(t, market);
+                    t.diagnostic(driver + ' 原版后台、独立浏览和命令行均为 ' + expected.sha256);
+                } finally {
+                    await browser.close();
+                    if (proxy.listening) await proxy[Symbol.asyncDispose]();
+                }
+            },
+            { MARKET_FRAME_ANCESTORS: allowed.join(',') },
+        );
+    });
+}
