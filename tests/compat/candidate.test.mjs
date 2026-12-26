@@ -22,7 +22,10 @@ test('本机 HTTPS 候选环境逐包核对，错误头与路径改写均阻止�
             const { plugins, packages: count, files } = await compare();
             assert.equal(plugins, 10);
             assert.equal(count, 31);
-            assert.deepEqual(paths.slice().sort(), files.map((file) => file.path).sort());
+            assert.deepEqual(
+                paths.slice().sort((a, b) => a.localeCompare(b)),
+                files.map((file) => file.path).sort((a, b) => a.localeCompare(b)),
+            );
             t.diagnostic('HTTPS matched 10 plugins, 31 ZIPs and original catalog');
             const browser = await chromium.launch({ args: ['--ignore-certificate-errors-spki-list=' + spki] });
             try {
