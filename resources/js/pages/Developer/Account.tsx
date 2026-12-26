@@ -2,12 +2,12 @@ import { Form, Link } from '@inertiajs/react';
 import { DeveloperShell, focusError, Logout, Notice } from '@/components/developer/DeveloperShell';
 
 type AccountProps = {
-    mode: 'login' | 'register' | 'verify' | 'verified';
+    mode: 'login' | 'register' | 'verify';
     email: string | null;
     status: string | null;
 };
 
-const titles = { login: '登录开发者中心', register: '注册开发者账号', verify: '验证邮箱', verified: '开发者中心' };
+const titles = { login: '登录开发者中心', register: '注册开发者账号', verify: '验证邮箱' };
 
 export default function Account({ mode, email, status }: AccountProps) {
     const register = mode === 'register';
@@ -114,25 +114,20 @@ export default function Account({ mode, email, status }: AccountProps) {
                     </>
                 ) : (
                     <>
-                        {mode === 'verify' ? (
-                            <>
-                                <p>
-                                    请打开 <strong>{email}</strong> 收到的验证邮件，点击链接完成验证。
-                                </p>
-                                <Form method="post" action="/verify-email" className="field-stack">
-                                    {({ processing, errors }) => (
-                                        <>
-                                            <Notice>{errors.email ?? errors.verification}</Notice>
-                                            <button className="primary" type="submit" disabled={processing}>
-                                                重发邮件
-                                            </button>
-                                        </>
-                                    )}
-                                </Form>
-                            </>
-                        ) : (
-                            <p>已验证邮箱 {email}</p>
-                        )}
+                        <p>
+                            请打开 <strong>{email}</strong> 收到的验证邮件，点击链接完成验证。
+                        </p>
+                        <Form method="post" action="/verify-email" className="field-stack">
+                            {({ processing, errors }) => (
+                                <>
+                                    <Notice>{errors.email ?? errors.verification}</Notice>
+                                    <button className="primary" type="submit" disabled={processing}>
+                                        重发邮件
+                                    </button>
+                                </>
+                            )}
+                        </Form>
+
                         <Logout />
                     </>
                 )}

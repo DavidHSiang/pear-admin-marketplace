@@ -13,7 +13,7 @@ export function focusError() {
 
 export function Notice({ children }: { children: ReactNode }) {
     return children ? (
-        <p role="alert" className="form-error">
+        <p role="alert" tabIndex={-1} className="form-error">
             <Icon name="warn" />
             {children}
         </p>

@@ -77,6 +77,7 @@ export function PluginForm({ plugin, close }: { plugin: Plugin | null; close: ()
                                 <input
                                     id="plugin-name"
                                     name="name"
+                                    maxLength={255}
                                     defaultValue={plugin?.name}
                                     required
                                     aria-invalid={!!errors.name}
@@ -104,6 +105,7 @@ export function PluginForm({ plugin, close }: { plugin: Plugin | null; close: ()
                             <label htmlFor="description">插件介绍</label>
                             <textarea
                                 rows={3}
+                                maxLength={10000}
                                 id="description"
                                 name="description"
                                 defaultValue={plugin?.description}
