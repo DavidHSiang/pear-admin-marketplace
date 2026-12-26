@@ -219,3 +219,58 @@ marketTest('home', async ({ page, origin, titles, search }) => {
     }
     assert.deepEqual(foreign, []);
 });
+
+marketTest('detail', async ({ page, db, link, requests }) => {
+    await page.goto(entry + '?db=sqlite#plugin/realip');
+    await page.getByText('真实 IP', { exact: true }).first().waitFor();
+    assert.equal(await page.locator('h1').textContent(), '真实 IP');
+    await link('日志管理').click();
+    await page.getByRole('heading', { name: '日志管理', level: 1 }).waitFor();
+    await page.goBack();
+    await page.getByRole('heading', { name: '真实 IP', level: 1 }).waitFor();
+    await link('返回市场').click();
+    await link('数据字典').click();
+    await page.getByText(dict.downloads.sqlite.sha256, { exact: true }).waitFor();
+    await db.selectOption('mysql');
+    const item = dict.downloads.mysql;
+    await page.getByText(item.sha256, { exact: true }).waitFor();
+    assert.equal(new URL(page.url()).searchParams.get('db'), 'mysql');
+    assert.equal(await page.getByText(dict.downloads.sqlite.sha256).count(), 0);
+    assert.ok((await page.locator('main').innerText()).includes(item.file.split('/').at(-1)));
+    await download(page, link('下载 ZIP · 数据字典 · MySQL'), item);
+    assert.deepEqual(
+        requests.map((r) => r.path),
+        [catalogPath, '/marketplace/' + item.file],
+    );
+});
+
+marketTest('detail-partial', async ({ page, db, link }) => {
+    const plugins = [
+        { ...dict, downloads: { sqlite: dict.downloads.sqlite }, optional: ['absent'] },
+        { ...catalog.plugins.find((p) => p.id === 'realip'), required: ['gone'] },
+        { ...catalog.plugins.find((p) => p.id === 'log'), required: ['log'] },
+    ];
+    await page.route('**' + catalogPath, (route) => route.fulfill({ json: { format: 1, plugins } }));
+    await page.goto(entry + '?db=mysql#plugin/dict');
+    await page.getByText('此版本没有 MySQL 安装包').waitFor();
+    assert.equal(await page.locator('a[download]').count(), 0);
+    await db.selectOption('sqlite');
+    await link('下载 ZIP · 数据字典 · SQLite').waitFor();
+    await page
+        .getByText(/absent/)
+        .first()
+        .waitFor();
+    for (const [id, message] of [
+        ['log', /循环依赖/],
+        ['realip', /暂缺必需依赖「gone」/],
+        ['DICT', /此插件已下架或链接有误/],
+        ['%FA', /此插件已下架或链接有误/],
+    ]) {
+        await page.goto(entry + '?db=sqlite#plugin/' + id);
+        await page.getByText(message).first().waitFor();
+        assert.equal(await page.locator('a[download]').count(), 0);
+        await link('返回市场').click();
+        await page.getByRole('heading', { level: 1, name: '插件市场' }).waitFor();
+    }
+    assert.equal(await page.locator('article a[download]').count(), 1);
+});
