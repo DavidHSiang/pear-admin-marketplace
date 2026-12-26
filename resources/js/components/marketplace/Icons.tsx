@@ -151,7 +151,7 @@ const colors: Partial<Record<keyof typeof drawings, string>> = {
     replacePage: 'blue',
 };
 
-export function PluginIcon({ plugin }: { plugin: Plugin }) {
+export function PluginIcon({ plugin }: { plugin: Pick<Plugin, 'id' | 'category'> }) {
     const key = Object.hasOwn(drawings, plugin.id) ? (plugin.id as keyof typeof drawings) : plugin.category;
     const shade =
         colors[key] ??

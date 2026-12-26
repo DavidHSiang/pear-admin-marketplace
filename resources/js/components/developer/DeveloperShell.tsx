@@ -1,5 +1,5 @@
-import { Form } from '@inertiajs/react';
-import { useEffect, type ReactNode } from 'react';
+import { Form, Head } from '@inertiajs/react';
+import type { ReactNode } from 'react';
 import { Icon, Pear } from '@/components/marketplace/Icons';
 import '../../../css/developer.css';
 
@@ -35,11 +35,9 @@ export function Logout() {
 type ShellProps = { title: string; children: ReactNode; actions?: ReactNode; status?: string | null };
 
 export function DeveloperShell({ title, children, actions, status }: ShellProps) {
-    useEffect(() => {
-        document.title = title + ' · Pear Admin';
-    }, [title]);
     return (
         <div className="market developer">
+            <Head title={title + ' · Pear Admin'} />
             <header className="market-nav">
                 <div className="market-width">
                     <a className="brand" href="/">
