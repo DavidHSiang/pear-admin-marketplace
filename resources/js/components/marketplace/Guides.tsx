@@ -3,7 +3,7 @@ import { Download, DriverSelect, PackageFacts, type DriverProps } from './Plugin
 import { Installation, CopyCommand } from './Installation';
 import { Icon } from './Icons';
 
-export function Guide({ plugins, db, onChange }: DriverProps & { plugins: Map<string, Plugin> }) {
+export function Guide({ plugins, db, onChange, locked }: DriverProps & { plugins: Map<string, Plugin> }) {
     const plugin = Array.from(plugins.values()).find((p) => packageFor(p, db, plugins).download);
     const item = db && plugin?.downloads[db];
     return (
@@ -15,7 +15,7 @@ export function Guide({ plugins, db, onChange }: DriverProps & { plugins: Map<st
                 </p>
             </div>
             <aside className="download-panel" aria-label="示例插件">
-                <DriverSelect db={db} onChange={onChange} />
+                <DriverSelect db={db} locked={locked} onChange={onChange} />
                 {plugin && item && db ? (
                     <>
                         <a href={'#plugin/' + plugin.id}>示例 · {plugin.name}</a>

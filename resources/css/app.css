@@ -726,3 +726,55 @@
         }
     }
 }
+.market.is-embedded {
+    main {
+        padding-block: 16px 32px;
+    }
+    .embedded-guide {
+        float: right;
+        margin-left: 16px;
+    }
+    h1 {
+        font-size: 20px;
+    }
+    .market-width {
+        width: calc(100% - 32px);
+    }
+    .driver-lock {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        color: var(--accent);
+        font-size: 14px;
+        font-weight: 600;
+        min-height: 44px;
+    }
+    .market-tools {
+        gap: 16px;
+    }
+    .market-search {
+        width: clamp(180px, 27vw, 320px);
+    }
+    @media (width < 880px) {
+        .market-tools {
+            display: grid;
+            grid-template-columns: minmax(0, 1fr);
+            gap: 8px;
+        }
+        .embedded-guide {
+            position: absolute;
+            right: 16px;
+            top: 16px;
+        }
+        .market-heading {
+            min-height: 44px;
+            padding-right: 104px;
+        }
+        .market-search {
+            width: 100%;
+        }
+        .market-filters {
+            margin: 8px 0 16px;
+        }
+    }
+}

@@ -18,7 +18,7 @@ import { Download, DriverSelect, PluginDetail } from '@/components/marketplace/P
 import { Guide, Connect } from '@/components/marketplace/Guides';
 import { Pear, PluginIcon, Icon } from '@/components/marketplace/Icons';
 
-type MarketProps = { catalogUrl: string };
+type MarketProps = { catalogUrl: string; embedMode: 'standalone' | 'invalid' | 'locked'; lockedDriver: Driver | null };
 
 function useCatalog(url: string) {
     const [catalog, setCatalog] = useState<Catalog>();
@@ -47,14 +47,16 @@ function useCatalog(url: string) {
     return { catalog, failed, reload };
 }
 
-function filtersFromUrl(): Filters {
+function filtersFromUrl(locked: Driver | null): Filters & { invalidDb: boolean } {
     const params = new URLSearchParams(location.search);
-    const db = params.get('db') ?? '';
+    const [first, ...rest] = params.getAll('db');
+    const db = first && !rest.length && isDriver(first) ? first : '';
     const category = params.get('category') ?? '';
     return {
         q: params.get('q') ?? '',
         category: isCategory(category) ? category : '',
-        db: isDriver(db) ? db : '',
+        db: locked ?? db,
+        invalidDb: !locked && first !== undefined && !db,
     };
 }
 
@@ -120,7 +122,25 @@ function pluginId(hash: string) {
 
 const initial: Filters = { q: '', category: '', db: '' };
 
-export default function Index({ catalogUrl }: MarketProps) {
+export default function Index({ catalogUrl, embedMode, lockedDriver }: MarketProps) {
+    useEffect(() => {
+        document.title = '插件市场 · Pear Admin';
+    }, []);
+    if (embedMode === 'invalid' || (embedMode === 'locked' && (!lockedDriver || !isDriver(lockedDriver)))) {
+        return (
+            <div className="market is-embedded">
+                <main className="market-width">
+                    <div role="alert" className="market-notice">
+                        <h1>无法确认项目数据库，请从后台重新打开</h1>
+                    </div>
+                </main>
+            </div>
+        );
+    }
+    return <Market catalogUrl={catalogUrl} locked={embedMode === 'locked' ? lockedDriver : null} />;
+}
+
+function Market({ catalogUrl, locked }: { catalogUrl: string; locked: Driver | null }) {
     const { catalog, failed, reload } = useCatalog(catalogUrl);
     const [filters, setFilters] = useState(initial);
     const [hash, setHash] = useState('');
@@ -128,9 +148,11 @@ export default function Index({ catalogUrl }: MarketProps) {
     const id = pluginId(hash);
     const selected = id !== undefined ? plugins.get(id) : undefined;
     const search = useRef<HTMLInputElement>(null);
-    const results = catalog && filterPlugins(catalog.plugins, filters);
-    const { q, category, db } = filters;
-    const filtered = q || category || db;
+    const results = catalog && filterPlugins(catalog.plugins, { ...filters, db: locked ?? filters.db });
+    const { q, category } = filters;
+    const db = locked ?? filters.db;
+    const [invalidDb, setInvalidDb] = useState(false);
+    const filtered = q || category || (!locked && db) || invalidDb;
     const empty = catalog && !catalog.plugins.length;
     const noMatches = !empty && results?.length === 0;
 
@@ -138,7 +160,9 @@ export default function Index({ catalogUrl }: MarketProps) {
         const pageState = history.state;
         function restore() {
             if (history.state === null && pageState) history.replaceState(pageState, '');
-            setFilters(filtersFromUrl());
+            const { invalidDb, ...next } = filtersFromUrl(locked);
+            setInvalidDb(invalidDb);
+            setFilters(next);
             setHash(location.hash);
         }
         restore();
@@ -148,7 +172,7 @@ export default function Index({ catalogUrl }: MarketProps) {
             window.removeEventListener('marketplace:restore', restore);
             window.removeEventListener('hashchange', restore);
         };
-    }, []);
+    }, [locked]);
 
     const previousHash = useRef('');
     useEffect(() => {
@@ -197,6 +221,8 @@ export default function Index({ catalogUrl }: MarketProps) {
 
     function update(changes: Partial<Filters>) {
         const next = { ...filters, ...changes };
+        if (locked) next.db = locked;
+        setInvalidDb(false);
         const url = new URL(location.href);
         for (const [key, value] of Object.entries(next)) {
             if (value) url.searchParams.set(key, value);
@@ -212,7 +238,7 @@ export default function Index({ catalogUrl }: MarketProps) {
     }
 
     return (
-        <div className="market">
+        <div className={locked ? 'market is-embedded' : 'market'}>
             <a
                 className="skip-link"
                 href="#market-content"
@@ -223,33 +249,46 @@ export default function Index({ catalogUrl }: MarketProps) {
             >
                 跳到内容
             </a>
-            <header className="market-nav">
-                <div className="market-width">
-                    <a className="brand" href="#market">
-                        <Pear />
-                        Pear Admin
-                    </a>
-                    <nav aria-label="市场导航">
-                        <a href="#guide" aria-current={hash === '#guide' ? 'page' : undefined}>
-                            <Icon name="book" />
-                            安装指南
+            {!locked && (
+                <header className="market-nav">
+                    <div className="market-width">
+                        <a className="brand" href="#market">
+                            <Pear />
+                            Pear Admin
                         </a>
-                        <a href="#connect" aria-current={hash === '#connect' ? 'page' : undefined}>
-                            <Icon name="plug" />
-                            接入后台
-                        </a>
-                    </nav>
-                </div>
-            </header>
+                        <nav aria-label="市场导航">
+                            <a href="#guide" aria-current={hash === '#guide' ? 'page' : undefined}>
+                                <Icon name="book" />
+                                安装指南
+                            </a>
+                            <a href="#connect" aria-current={hash === '#connect' ? 'page' : undefined}>
+                                <Icon name="plug" />
+                                接入后台
+                            </a>
+                        </nav>
+                    </div>
+                </header>
+            )}
             <main id="market-content" tabIndex={-1} className="market-width">
-                {(id !== undefined || hash === '#guide' || hash === '#connect') && catalog ? (
+                {locked && hash !== '#guide' && (
+                    <a className="embedded-guide" href="#guide">
+                        <Icon name="book" />
+                        安装指南
+                    </a>
+                )}
+                {(id !== undefined || hash === '#guide' || (!locked && hash === '#connect')) && catalog ? (
                     <>
                         <a className="back" href="#market">
                             <Icon name="right" />
                             返回市场
                         </a>
                         {hash === '#guide' ? (
-                            <Guide plugins={plugins} db={db} onChange={(value) => update({ db: value })} />
+                            <Guide
+                                plugins={plugins}
+                                db={db}
+                                locked={locked}
+                                onChange={(value) => update({ db: value })}
+                            />
                         ) : hash === '#connect' ? (
                             <Connect connector={catalog.connector} />
                         ) : selected ? (
@@ -257,6 +296,7 @@ export default function Index({ catalogUrl }: MarketProps) {
                                 plugin={selected}
                                 plugins={plugins}
                                 db={db}
+                                locked={locked}
                                 onChange={(value) => update({ db: value })}
                             />
                         ) : (
@@ -285,8 +325,14 @@ export default function Index({ catalogUrl }: MarketProps) {
                                 />
                                 <kbd aria-hidden="true">/</kbd>
                             </label>
-                            <DriverSelect db={db} onChange={(value) => update({ db: value })} />
+                            <DriverSelect db={db} locked={locked} onChange={(value) => update({ db: value })} />
                         </div>
+                        {invalidDb && (
+                            <p className="caution">
+                                <Icon name="warn" />
+                                项目数据库参数无效，请重新选择或清除筛选。
+                            </p>
+                        )}
                         <div className="market-filters">
                             <div role="group" aria-label="插件分类">
                                 {Object.entries({ '': '全部', ...categories }).map(([key, label]) => (
@@ -331,6 +377,7 @@ export default function Index({ catalogUrl }: MarketProps) {
                             ) : noMatches ? (
                                 <div role="status" className="market-notice">
                                     <p>没有匹配的插件</p>
+                                    {locked && <span>当前项目使用 {drivers[locked]}</span>}
                                     <button className="primary" onClick={clear}>
                                         清除筛选
                                     </button>

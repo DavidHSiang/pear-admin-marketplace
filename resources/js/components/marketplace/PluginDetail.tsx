@@ -4,15 +4,23 @@ import {
     isDriver,
     packageFor,
     type Filters,
+    type Driver,
     type Package,
     type Plugin,
 } from '@/marketplace/catalog';
 import { Installation } from './Installation';
 import { Icon, PluginIcon } from './Icons';
 
-export type DriverProps = { db: Filters['db']; onChange: (value: Filters['db']) => void };
+export type DriverProps = { db: Filters['db']; locked?: Driver | null; onChange: (value: Filters['db']) => void };
 
-export function DriverSelect({ db, onChange }: DriverProps) {
+export function DriverSelect({ db, onChange, locked }: DriverProps) {
+    if (locked)
+        return (
+            <span className="driver-lock">
+                <Icon name="lock" />
+                项目数据库 · {drivers[locked]}
+            </span>
+        );
     return (
         <label className="driver-field">
             <span>项目数据库</span>
@@ -94,7 +102,7 @@ function Dependencies({ title, ids, plugins }: { title: string; ids: string[]; p
 
 type DetailProps = DriverProps & { plugin: Plugin; plugins: Map<string, Plugin> };
 
-export function PluginDetail({ plugin, plugins, db, onChange }: DetailProps) {
+export function PluginDetail({ plugin, plugins, db, onChange, locked }: DetailProps) {
     const { issue, order, download } = packageFor(plugin, db, plugins);
     return (
         <div className="market-detail">
@@ -110,7 +118,7 @@ export function PluginDetail({ plugin, plugins, db, onChange }: DetailProps) {
                 <p className="plugin-copy">{plugin.description}</p>
             </div>
             <aside className="download-panel" aria-label="获取插件">
-                <DriverSelect db={db} onChange={onChange} />
+                <DriverSelect db={db} locked={locked} onChange={onChange} />
                 {db && download ? (
                     <>
                         <Download item={download} name={plugin.name + ' · ' + drivers[db]} />

@@ -25,6 +25,7 @@ export function Pear() {
 }
 
 const lines = {
+    lock: 'M7 10V7a5 5 0 0 1 10 0v3M5 10h14v11H5Zm7 4v3',
     copy: 'M9 6V3h12v13h-3M3 8h12v13H3Z',
     book: 'M12 6Q7 3 2 4v15q5-1 10 2 5-3 10-2V4Q17 3 12 6v15',
     plug: 'm15 2-4 4m11 3-4 4M8 5l11 11M10 7l-4 4a5 5 0 0 0 7 7l4-4M3 21l4-4',
