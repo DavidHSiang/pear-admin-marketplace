@@ -12,6 +12,14 @@ pub async fn example_middleware(request: Request, next: Next) -> Response {
 }
 
 #[middleware]
+pub async fn private_pages(request: Request, next: Next) -> Response {
+    next.run(request)
+        .await
+        .with_header("cache-control", "no-store")
+        .with_header("referrer-policy", "no-referrer")
+}
+
+#[middleware]
 pub async fn market_frame_policy(request: Request, next: Next, origins: Option<String>) -> Response {
     let embed = request.method() == Method::GET
         && request.path() == marketplace::PATH
