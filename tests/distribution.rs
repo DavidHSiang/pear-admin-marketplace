@@ -1,7 +1,7 @@
 use std::{collections::BTreeSet, env, fs, io::Read, path::PathBuf};
 
 use app::{models::snapshot, release};
-use laravel::{http::Method, testing::prelude::*};
+use laravel::{db, http::Method, testing::prelude::*};
 use sha2::{Digest, Sha256};
 use zip::ZipArchive;
 
@@ -86,7 +86,15 @@ async fn inactive_missing_and_unregistered_files_cannot_be_downloaded(app: Appli
     let verified = release::verify(original()).unwrap();
     snapshot::activate(&verified).await?;
     let package = snapshot::package("packages/marketplace-1.0.0.zip").await?.unwrap();
+    let package_id = package.id;
+    db::query!(
+        "INSERT INTO packages(path,sha256,size)
+        SELECT 'packages/sqlite/unlinked.zip',sha256,size FROM packages WHERE id={package_id}"
+    )
+    .insert()
+    .await?;
     for path in [
+        "/marketplace/packages/sqlite/unlinked.zip",
         "/marketplace/packages/sqlite/unregistered.zip",
         "/marketplace/packages/mariadb/dict-2.0.0-mysql.zip",
         "/marketplace/packages/sqlite/%2e%2e%2fmarketplace-1.0.0.zip",
