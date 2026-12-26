@@ -469,3 +469,70 @@ marketTest('keyboard-screens', async ({ page, link }) => {
         await screenshot(page, 'empty-' + width);
     }
 });
+marketTest('locked', async ({ page, db, search, button, link, requests }) => {
+    const lock = async () => {
+        await page.getByText('项目数据库 · SQLite', { exact: true }).waitFor();
+        const query = new URL(page.url()).searchParams;
+        assert.deepEqual(query.getAll('db'), ['sqlite']);
+        assert.deepEqual(query.getAll('embed'), ['1']);
+        assert.equal(await link('接入后台').count(), 0);
+        assert.equal(await link('Pear Admin').count(), 0);
+        assert.equal(await db.count(), 0);
+        assert.ok(
+            (await page.locator('a[download]').evaluateAll((nodes) => nodes.map((n) => n.pathname))).every((path) =>
+                path.includes('/sqlite/'),
+            ),
+        );
+    };
+    await page.goto(entry + '?db=sqlite&embed=1');
+    await link('数据字典').waitFor();
+    assert.equal(await db.count(), 0, '嵌入页不能切换数据库');
+    await lock();
+    await search.fill('找不到');
+    await page.getByText('没有匹配的插件').waitFor();
+    await button('清除筛选').press('Enter');
+    await lock();
+    await link('真实 IP').press('Enter');
+    await link('日志管理').press('Enter');
+    await page.getByRole('heading', { level: 1, name: '日志管理' }).waitFor();
+    await lock();
+    await page.goBack();
+    await lock();
+    await link('安装指南').press('Enter');
+    await page.getByRole('heading', { level: 1, name: '安装指南' }).waitFor();
+    await lock();
+    await link('返回市场').press('Enter');
+    await link('数据字典').press('Enter');
+    await page.getByRole('heading', { level: 1, name: '数据字典' }).waitFor();
+    await page.reload();
+    await page.getByRole('heading', { level: 1, name: '数据字典' }).waitFor();
+    await lock();
+    await download(page, link('下载 ZIP · 数据字典 · SQLite'), dict.downloads.sqlite, true);
+    assert.deepEqual(
+        requests.map((r) => r.path),
+        [catalogPath, catalogPath, '/marketplace/' + dict.downloads.sqlite.file],
+    );
+    await page.goto(entry + '?db=sqlite&embed=1#connect');
+    await lock();
+    assert.equal(await link('下载后台接入包').count(), 0);
+});
+
+marketTest('locked-invalid', async ({ page, requests, button }) => {
+    for (const path of [
+        'embed=1',
+        'embed=1&db=',
+        'embed=1&db=bad',
+        'embed=1&db=mysql&db=sqlite',
+        'embed=1&db=mysql&d%62=mysql',
+        'embed=1&embed=1&db=mysql',
+        'embed=2&db=mysql',
+    ]) {
+        await page.goto(entry + '?' + path + '#plugin/dict');
+        await page.getByRole('alert').getByText('无法确认项目数据库，请从后台重新打开').waitFor();
+        assert.equal(await page.locator('a,button,input,select,code').count(), 0);
+    }
+    assert.equal(requests.length, 0);
+    await page.goto(entry + '?db=bogus');
+    await button('清除筛选').click();
+    assert.equal(new URL(page.url()).searchParams.has('db'), false);
+});
