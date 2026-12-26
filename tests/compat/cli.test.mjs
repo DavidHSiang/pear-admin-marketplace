@@ -57,11 +57,7 @@ before(() => {
 });
 
 for (const driver of drivers) {
-    test('market-' + driver, async (t) => {
-        await withMarket(driver, async (market) => {
-            await verifyProject(t, market);
-        });
-    });
+    test('market-' + driver, (t) => withMarket(driver, (market) => verifyProject(t, market)));
 }
 
 function original(driver, cwd) {
@@ -89,14 +85,17 @@ function temporaryDatabase(env) {
     assert.ok(URL.canParse(database), 'DATABASE_URL 应指向独立 PostgreSQL 测试库');
     const url = new URL(database);
     assert.ok(
-        ['postgres:', 'postgresql:'].includes(url.protocol) && /(^|[_-])test([_-]|$)/i.test(url.pathname.slice(1)),
+        ['postgres:', 'postgresql:'].includes(url.protocol) &&
+            /^[a-z_][\w-]*$/i.test(url.pathname.slice(1)) &&
+            (['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) ||
+                /(^|[_-])test([_-]|$)/i.test(url.pathname.slice(1))),
         'DATABASE_URL 应指向独立 PostgreSQL 测试库，例如 pear_market_test',
     );
     assert.ok(!url.search && !url.hash, '请提供无查询参数的 PostgreSQL 测试库地址');
     const db = 'pear_market_test_' + secret();
     const admin = {
         ...env,
-        PGHOST: url.hostname,
+        PGHOST: url.hostname.replace(/^\[|\]$/g, ''),
         PGPORT: url.port || '5432',
         PGUSER: decodeURIComponent(url.username),
         PGPASSWORD: decodeURIComponent(url.password),
@@ -120,6 +119,12 @@ async function withMarket(driver, check) {
     let db;
     let server;
     try {
+        // 原版 init 会运行 cargo update。仅共享 registry 缓存，隔离 Cargo 配置和凭据。
+        symlinkSync(
+            join(process.env.CARGO_HOME ?? join(homedir(), '.cargo'), 'registry'),
+            join(cwd, 'registry'),
+            'dir',
+        );
         const expected = original(driver, cwd);
         db = temporaryDatabase(env);
         const socket = createServer();
@@ -173,13 +178,14 @@ async function withMarket(driver, check) {
     }
 }
 
-async function init({ driver, cwd, env, requests }) {
+async function init({ driver, cwd, env, requests, origin }) {
     const args = [
         'init',
         'market-admin',
         '--plugins',
         'dict',
-        '--no-marketplace',
+        '--marketplace-url',
+        origin + '/marketplace/index.html',
         '--db-driver',
         driver,
         '--admin-user',
@@ -191,15 +197,10 @@ async function init({ driver, cwd, env, requests }) {
         args.push('--db-password-stdin');
         passwords.unshift(secret());
     }
-    // 原版 init 会在生成项目中运行 cargo update，仅复用已下载的依赖索引。
-    const registry = join(cwd, 'registry');
-    if (!existsSync(registry)) {
-        symlinkSync(join(process.env.CARGO_HOME ?? join(homedir(), '.cargo'), 'registry'), registry, 'dir');
-    }
     const client = {
         ...env,
         CARGO_HOME: cwd,
-        CARGO_NET_OFFLINE: 'true',
+        CARGO_NET_OFFLINE: process.env.CARGO_NET_OFFLINE,
         RUSTUP_HOME: process.env.RUSTUP_HOME ?? join(homedir(), '.rustup'),
     };
     const start = requests.length;
@@ -224,6 +225,7 @@ async function verifyProject(t, market) {
     assert.equal(result.code, 0, '原版 CLI 创建项目失败');
     assert.deepEqual(result.requests, expected.requests, '必须从真实市场获取目录和指定驱动包');
     t.diagnostic(JSON.stringify(result.requests));
+    assert.ok(result.output.includes('正在获取插件 dict v2.0.0 (' + driver + ')'), '客户端未采用远端插件');
     const marker = JSON.parse(readFileSync(join(target, 'pear-project.json')));
     assert.equal(marker.driver ?? 'postgres', driver);
     assert.ok(readFileSync(join(target, 'Cargo.toml'), 'utf8').includes('"database-' + driver + '"'));
