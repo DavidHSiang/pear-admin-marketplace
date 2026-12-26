@@ -62,6 +62,7 @@ export async function wizard(
         await page.goto(url);
         await page.locator('#name').fill(name);
         await page.locator('#driver').selectOption(driver);
+        if (driver === 'mysql') await page.locator('#password').fill(secret());
         await page.locator('#submit').click();
         const password = secret() + 'Az';
         await page.locator('#adminUsername').fill('market-owner');

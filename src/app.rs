@@ -1,7 +1,7 @@
 use laravel::foundation::ApplicationBuilder;
 use laravel::{Application, inertia, model};
 
-use crate::config::services::MarketFrames;
+use crate::config::services::{MarketFrames, Website};
 use crate::http::middleware::{HandleInertiaRequests, example_middleware, market_frame_policy};
 use crate::models::User;
 use crate::routes;
@@ -25,6 +25,9 @@ pub fn configure() -> ApplicationBuilder {
                 .health("/up");
         })
         .with_middleware(|middleware, config| {
+            if config.section::<Website>().enabled == Some(true) {
+                middleware.trust_proxies(["127.0.0.1"]);
+            }
             let origins = config
                 .section::<MarketFrames>()
                 .allowed_origins(config.app.env.as_str());

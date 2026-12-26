@@ -145,7 +145,7 @@ async function withMarket(driver, check, config = {}) {
             MARKET_DISABLE_DIR: config.MARKET_DISABLE_DIR ?? mkdtempSync(join(cwd, 'ledger-')),
             ...config,
             APP_ENV: 'testing',
-            APP_URL: origin,
+            APP_URL: config.APP_URL ?? origin,
             APP_KEY: 'base64:' + randomBytes(32).toString('base64'),
             DATABASE_URL: db.url,
             MARKET_STORAGE: join(cwd, 'storage'),

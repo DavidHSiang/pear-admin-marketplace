@@ -7,6 +7,12 @@ pub struct Sentry {
 }
 
 #[derive(Clone, Section)]
+pub(crate) struct Website {
+    #[env("MARKET_SITE_MODE")]
+    pub enabled: Option<bool>,
+}
+
+#[derive(Clone, Section)]
 pub(crate) struct MarketFrames {
     #[env("MARKET_FRAME_ANCESTORS")]
     ancestors: Option<String>,
