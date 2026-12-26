@@ -55,6 +55,7 @@ pub(crate) fn inspect_upload(expected: &Plugin, upload: &Upload) -> std::io::Res
 }
 
 pub(crate) fn candidate(catalog: &str, mut plugin: Plugin, uploads: &[Upload]) -> Result<Vec<u8>, String> {
+    plugin.downloads.clear();
     let Catalog {
         format,
         mut plugins,
@@ -112,6 +113,198 @@ pub(crate) fn validate(
     Ok(json!({"ok":valid && issues.is_empty(),"variants":reports,"issues":issues}))
 }
 
+use crate::models::{
+    revision::{self, Metadata, PluginRevision, RevisionVariant},
+    snapshot,
+};
+use laravel::{
+    Error, db,
+    queue::{Queueable, job},
+};
+use tokio::sync::Semaphore;
+
+static VALIDATIONS: Semaphore = Semaphore::const_new(2);
+
+#[derive(Queueable)]
+pub struct ValidateRevision {
+    pub revision_id: u64,
+    pub variant_set_sha256: String,
+    pub dispatch_generation: i32,
+}
+
+pub(crate) fn frozen(meta: &Metadata, version: String) -> Plugin {
+    Plugin {
+        id: meta.id.clone(),
+        name: meta.name.clone(),
+        description: meta.description.clone(),
+        category: meta.category.clone(),
+        default_enabled: meta.default_enabled,
+        required: meta.required.clone(),
+        optional: meta.optional.clone(),
+        version,
+        downloads: Default::default(),
+    }
+}
+
+pub(crate) fn files(variants: &[RevisionVariant]) -> laravel::Result<Vec<Upload>> {
+    variants
+        .iter()
+        .map(|v| {
+            Ok(Upload {
+                driver: v.driver.clone(),
+                path: revision::quarantine_path(&v.private_key)?,
+                sha256: v.sha256.clone(),
+                size: v.size,
+            })
+        })
+        .collect()
+}
+
+#[job(tries=3,backoff=[10.seconds(),1.minutes()],timeout=2.minutes())]
+impl ValidateRevision {
+    async fn handle(self) -> laravel::Result<()> {
+        let id = self.revision_id;
+        let Some(rev) = db::query!(
+            "SELECT r.* FROM plugin_revisions r JOIN plugin_versions v ON r.version_id=v.id
+             WHERE r.id={id} AND v.head_revision_id=r.id AND v.published_revision_id IS NULL AND r.state='pending'"
+        )
+        .select_one_as::<PluginRevision>()
+        .await?
+        else {
+            return Ok(());
+        };
+        if rev.variant_set_sha256 != self.variant_set_sha256 || rev.dispatch_generation != self.dispatch_generation {
+            return Ok(());
+        }
+        let version_id = rev.version_id;
+        let version = db::query!("SELECT version FROM plugin_versions WHERE id={version_id}")
+            .scalar::<String>()
+            .await?
+            .ok_or_else(|| Error::msg("版本不存在"))?;
+        let variants = revision::variants(id).await?;
+        let digest_matches = revision::variant_set_sha256(&variants) == self.variant_set_sha256;
+        let uploads = files(&variants)?;
+        let current = snapshot::current()
+            .await?
+            .ok_or_else(|| Error::msg("市场尚未激活目录"))?;
+        let plugin = frozen(&rev.metadata, version);
+        let snapshot_id = current.id;
+        let permit = VALIDATIONS.acquire().await?;
+        let report = tokio::task::spawn_blocking(move || {
+            let _lease = permit;
+            validate(&current.catalog, plugin, uploads, digest_matches)
+        })
+        .await??;
+        let state = if report["ok"] == true { "ready" } else { "invalid" };
+        finish(&self, state, Some(snapshot_id), report).await
+    }
+
+    async fn failed(self, _error: &laravel::Error) -> laravel::Result<()> {
+        finish(&self, "interrupted", None, interruption()).await
+    }
+}
+
+fn interruption() -> Value {
+    json!({"ok":false,"issues":[issue("worker","校验服务暂不可用，请稍后重试")],"variants":[]})
+}
+
+async fn lock_head(tx: &mut db::Transaction<'_>, id: u64) -> laravel::Result<bool> {
+    Ok(db::query!(
+        tx,
+        "SELECT v.id FROM plugin_versions v JOIN plugin_revisions r ON r.version_id=v.id
+         WHERE r.id={id} AND v.head_revision_id=r.id AND v.published_revision_id IS NULL FOR UPDATE OF v"
+    )
+    .scalar::<u64>()
+    .await?
+    .is_some())
+}
+
+async fn finish(job: &ValidateRevision, state: &str, snapshot_id: Option<u64>, report: Value) -> laravel::Result<()> {
+    let id = job.revision_id;
+    let hash = &job.variant_set_sha256;
+    let generation = job.dispatch_generation;
+    let payload = report.to_string();
+    db::transaction(async |tx| {
+        if lock_head(tx, id).await? {
+            db::query!(
+                tx,
+                "UPDATE plugin_revisions SET state={state}, validation_snapshot_id={snapshot_id},
+                validation_report=CAST({payload} AS JSONB), next_dispatch_at=NULL
+             WHERE id={id} AND state='pending' AND dispatch_generation={generation} AND variant_set_sha256={hash}"
+            )
+            .update()
+            .await?;
+        }
+        Ok(())
+    })
+    .await
+}
+
+async fn claim(id: u64) -> laravel::Result<Option<ValidateRevision>> {
+    db::transaction(async |tx| {
+        if !lock_head(tx, id).await? {
+            return Ok(None);
+        }
+        let now = laravel::now().timestamp();
+        let Some(rev) = db::query!(
+            tx,
+            "SELECT * FROM plugin_revisions WHERE id={id} AND state='pending' AND next_dispatch_at<={now} FOR UPDATE"
+        )
+        .select_one_as::<PluginRevision>()
+        .await?
+        else {
+            return Ok(None);
+        };
+        if rev.redispatch_rounds >= 2 {
+            let payload = interruption().to_string();
+            db::query!(
+                tx,
+                "UPDATE plugin_revisions SET state='interrupted', validation_report=CAST({payload} AS JSONB),
+                 next_dispatch_at=NULL WHERE id={id}"
+            )
+            .update()
+            .await?;
+            return Ok(None);
+        }
+        let next = revision::next_dispatch_at();
+        let generation = rev.dispatch_generation + 1;
+        db::query!(
+            tx,
+            "UPDATE plugin_revisions SET next_dispatch_at={next},dispatch_generation={generation},
+             redispatch_rounds=redispatch_rounds+1 WHERE id={id}"
+        )
+        .update()
+        .await?;
+        Ok(Some(ValidateRevision {
+            revision_id: id,
+            dispatch_generation: generation,
+            variant_set_sha256: rev.variant_set_sha256,
+        }))
+    })
+    .await
+}
+
+pub async fn redispatch() -> laravel::Result<usize> {
+    let now = laravel::now().timestamp();
+    let ids = db::query!(
+        "SELECT r.id FROM plugin_revisions r JOIN plugin_versions v ON v.head_revision_id=r.id
+         WHERE r.state='pending' AND r.next_dispatch_at<={now} AND v.published_revision_id IS NULL
+         ORDER BY r.next_dispatch_at, r.id LIMIT 32"
+    )
+    .select_as::<u64>()
+    .await?;
+    let mut count = 0;
+    for id in ids {
+        if let Some(job) = claim(id).await? {
+            if job.dispatch().await.is_ok() {
+                count += 1;
+            } else {
+                tracing::warn!(revision_id = id, "补派失败，已保留下次检查时间");
+            }
+        }
+    }
+    Ok(count)
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -142,3 +335,6 @@ mod tests {
         assert!(!serde_json::to_string(&issues).unwrap().contains("私人草稿"));
     }
 }
+
+#[cfg(test)]
+mod checks;
