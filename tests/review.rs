@@ -463,3 +463,64 @@ async fn a_tampered_or_conflicting_package_never_becomes_downloadable(app: Appli
     assert_eq!(snapshot::current().await?.unwrap().id, original);
     Ok(())
 }
+
+#[laravel::test(app=isolated_storage)]
+async fn a_broken_inherited_identity_cannot_be_replaced_by_an_unrelated_submission(
+    app: Application,
+) -> laravel::Result<()> {
+    let original = baseline().await?;
+    let author = Author::new().await?;
+    let reviewer = reviewer().await?;
+    let revision = author.submit(&app, "1.0", &["sqlite"]).await?;
+    let id = revision.id;
+    let form = confirmation(&app, &reviewer, id).await;
+    db::query!("DELETE FROM package_identities WHERE driver='connector'")
+        .delete()
+        .await?;
+    let url = format!("/reviews/{id}");
+    app.get(&url)
+        .acting_as(&reviewer)
+        .await
+        .assert_inertia()
+        .equals("detail.preview.catalog_sha256", json!(null));
+    app.post(format!("{url}/publications"))
+        .acting_as(&reviewer)
+        .json(form)
+        .await
+        .assert_invalid(&["preview"]);
+    app.assert_database_count("package_identities", 30).await;
+    assert_eq!(snapshot::current().await?.unwrap().id, original);
+    Ok(())
+}
+
+#[laravel::test(app=isolated_storage)]
+async fn adding_a_submission_to_a_full_one_mib_catalog_keeps_the_previous_snapshot(
+    app: Application,
+) -> laravel::Result<()> {
+    baseline().await?;
+    let author = Author::new().await?;
+    let reviewer = reviewer().await?;
+    let id = author.submit(&app, "1.0", &["sqlite"]).await?.id;
+    let current = snapshot::current().await?.unwrap();
+    let mut catalog = release::validate_catalog(current.catalog.as_bytes()).unwrap();
+    let spare = 1024 * 1024 - serde_json::to_vec(&catalog)?.len();
+    catalog.plugins[0].description.push_str(&"x".repeat(spare));
+    let bytes = serde_json::to_string(&catalog)?;
+    assert_eq!(bytes.len(), 1024 * 1024);
+    let full = db::transaction(async |tx| {
+        snapshot::lock_current(tx).await?;
+        let full = snapshot::write_catalog(tx, &bytes, None).await?;
+        snapshot::switch(tx, full).await?;
+        Ok(full)
+    })
+    .await?;
+    let response = app.get(format!("/reviews/{id}")).acting_as(&reviewer).await;
+    response
+        .assert_ok()
+        .assert_inertia()
+        .equals("detail.preview.catalog_sha256", json!(null))
+        .equals("detail.preview.issues.0", "catalog.json 超过 1 MiB");
+    assert_eq!(snapshot::current().await?.unwrap().id, full);
+    app.assert_database_count("package_identities", 31).await;
+    Ok(())
+}

@@ -140,11 +140,16 @@ async fn prepare(
         {
             return Err(laravel::Error::msg("目录已变化"));
         }
+        let active = db::query!(tx, "SELECT * FROM snapshots WHERE id={id}")
+            .select_one_as::<snapshot::Snapshot>()
+            .await?
+            .ok_or_else(|| laravel::Error::msg("缺少当前快照"))?;
+        snapshot::verify_registration(tx, &active).await?;
         snapshot::ensure_enabled(tx, &parsed).await
     })
     .await;
     if eligible.is_err() {
-        return Err("目录已变化、包已撤回或禁用记录不可用，请重新预览。".into());
+        return Err("目录或包登记已变化、包已撤回或禁用记录不可用，请重新预览。".into());
     }
     let permit = PREFLIGHTS.acquire().await.map_err(|_| "暂时无法校验，请重试。")?;
     task::spawn_blocking(move || {

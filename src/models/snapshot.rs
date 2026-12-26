@@ -194,7 +194,10 @@ struct Registration {
     driver: String,
 }
 
-pub async fn verify_snapshot(tx: &mut db::Transaction<'_>, snapshot: &Snapshot) -> laravel::Result<release::Catalog> {
+pub(crate) async fn verify_registration(
+    tx: &mut db::Transaction<'_>,
+    snapshot: &Snapshot,
+) -> laravel::Result<release::Catalog> {
     let bytes = snapshot.catalog.as_bytes();
     if release::sha256(bytes) != snapshot.catalog_sha256
         || snapshot.archive_sha256.as_ref().is_some_and(|archive| {
@@ -207,7 +210,8 @@ pub async fn verify_snapshot(tx: &mut db::Transaction<'_>, snapshot: &Snapshot) 
     let id = snapshot.id;
     let registered = db::query!(
         tx,
-        "SELECT p.path,p.sha256,p.size,i.plugin_key,i.version,i.driver
+        "SELECT p.path,p.sha256,p.size,COALESCE(i.plugin_key,'') AS plugin_key,
+        COALESCE(i.version,'') AS version,COALESCE(i.driver,'') AS driver
         FROM snapshot_packages sp JOIN packages p ON p.id=sp.package_id
         LEFT JOIN package_identities i ON i.package_id=p.id
         WHERE sp.snapshot_id={id}"
@@ -236,6 +240,11 @@ pub async fn verify_snapshot(tx: &mut db::Transaction<'_>, snapshot: &Snapshot) 
     if !entries.is_empty() {
         return Err(Error::msg("快照中存在目录外的包登记"));
     }
+    Ok(catalog)
+}
+
+pub async fn verify_snapshot(tx: &mut db::Transaction<'_>, snapshot: &Snapshot) -> laravel::Result<release::Catalog> {
+    let catalog = verify_registration(tx, snapshot).await?;
     laravel::task::spawn_blocking(move || -> laravel::Result<release::Catalog> {
         for plugin in &catalog.plugins {
             for file in plugin.downloads.values() {
@@ -295,6 +304,15 @@ pub async fn write_catalog(
     catalog: &str,
     revision_id: Option<u64>,
 ) -> laravel::Result<u64> {
+    // Inherited files must already belong to the previous activation.
+    let current = db::query!(
+        tx,
+        "SELECT s.* FROM snapshots s JOIN current_snapshot c ON c.snapshot_id=s.id WHERE c.id=1"
+    )
+    .select_one_as::<Snapshot>()
+    .await?
+    .ok_or_else(|| Error::msg("缺少当前目录"))?;
+    verify_registration(tx, &current).await?;
     let parsed = release::validate_catalog(catalog.as_bytes()).map_err(Error::msg)?;
     ensure_enabled(tx, &parsed).await?;
     let digest = release::sha256(catalog.as_bytes());
