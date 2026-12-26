@@ -75,11 +75,14 @@ pub struct RevisionInput {
     revision_id: u64,
     #[validate(max_length(10000).message("更新说明请控制在 10000 字以内。"))]
     changelog: Option<String>,
-    driver: String,
+    driver: Option<String>,
+    #[validate(max_length(21).message("保留的驱动无效。"))]
+    keep: Option<String>,
+    private_key: Option<String>,
     #[validate(max_length(2000).message("适配说明请控制在 2000 字以内。"))]
     notes: Option<String>,
-    #[validate(required.message("请选择插件包。"), max_kilobytes(65536).message("文件超过 64 MiB，请重新选择。"))]
-    package: UploadedFile,
+    #[validate(max_kilobytes(65536).message("文件超过 64 MiB，请重新选择。"))]
+    package: Option<UploadedFile>,
 }
 
 pub async fn store(
@@ -94,12 +97,45 @@ pub async fn store(
     }
     let changelog = form.changelog.unwrap_or_default();
     validate_changelog(&changelog)?;
-    let upload = save_upload(user.id, form.driver, form.package, form.notes.unwrap_or_default()).await?;
-    let saved = revision::append(&user, plugin_id, version_id, form.revision_id, &changelog, &upload).await;
+    if form.private_key.is_some() {
+        invalid!(private_key => "请按数据库选择保留的包。");
+    }
+    let keep: Vec<_> = form
+        .keep
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .into_iter()
+        .flat_map(|s| s.split(','))
+        .collect();
+    if keep.iter().any(|driver| !DRIVERS.contains(driver)) {
+        invalid!(keep => "请选择有效的数据库。");
+    }
+    let upload = match (form.driver, form.package) {
+        (Some(driver), Some(package)) => {
+            Some(save_upload(user.id, driver, package, form.notes.unwrap_or_default()).await?)
+        }
+        (Some(_), None) => invalid!(package => "请选择插件包。"),
+        (None, Some(_)) => invalid!(driver => "请选择数据库。"),
+        (None, None) if form.notes.is_some() => invalid!(notes => "适配说明必须与插件包一同提交。"),
+        (None, None) => None,
+    };
+    let saved = revision::append(
+        &user,
+        plugin_id,
+        version_id,
+        form.revision_id,
+        &changelog,
+        &keep,
+        upload.as_ref(),
+    )
+    .await;
     match saved {
-        Ok(next) => dispatch(next).await,
+        Ok(next) if next.state == "pending" => dispatch(next).await,
+        Ok(_) => (),
         Err(error) => {
-            discard_unreferenced(&upload.private_key).await;
+            if let Some(upload) = upload {
+                discard_unreferenced(&upload.private_key).await;
+            }
             return Err(error);
         }
     }

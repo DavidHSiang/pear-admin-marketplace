@@ -264,6 +264,7 @@ pub(crate) async fn ensure_editable(user: &User, plugin_id: u64, version_id: u64
         .await
 }
 
+#[derive(db::FromRow)]
 pub(crate) struct UploadedVariant {
     pub driver: String,
     pub private_key: String,
@@ -278,24 +279,38 @@ pub(crate) async fn append(
     version_id: u64,
     revision_id: u64,
     changelog: &str,
-    upload: &UploadedVariant,
+    keep: &[&str],
+    upload: Option<&UploadedVariant>,
 ) -> laravel::Result<PluginRevision> {
     db::transaction(async |tx| {
         let (plugin, current) = locked_head(user, plugin_id, version_id, revision_id).await?;
         if matches!(current.state.as_str(), "submitted" | "published" | "superseded") {
             invalid!(revision_id => "本修订已锁定，请刷新后核对。");
         }
-        let files = [upload];
+        let mut retained = db::query!(tx,
+            "SELECT driver,private_key,size,sha256,notes FROM revision_variants WHERE revision_id={revision_id}"
+        ).select_as::<UploadedVariant>().await?;
+        retained.retain(|file| keep.contains(&file.driver.as_str()));
+        if retained.len() != keep.len() || upload.is_some_and(|file| keep.contains(&file.driver.as_str())) {
+            invalid!(keep => "只能保留当前修订中已有的包，不能重复保留或同时替换同一个驱动。");
+        }
+        let files: Vec<_> = retained.iter().chain(upload).collect();
+        let (state, generation, deadline) = if files.is_empty() {
+            ("draft",0_i32,None)
+        } else {
+            ("pending",1_i32,Some(next_dispatch_at()))
+        };
         let author = user.id;
         let metadata = db::Json(Metadata::from(&plugin));
-        let digest = digest_entries(&mut [(&upload.driver, upload.size, &upload.sha256)]);
+        let mut entries: Vec<_> = files.iter().map(|file| (&file.driver, file.size, &file.sha256)).collect();
+        let digest = digest_entries(&mut entries);
         let number = current.revision_no + 1;
-        let deadline = next_dispatch_at();
+
         let next = db::query!(
             tx,
             "INSERT INTO plugin_revisions(version_id,revision_no,parent_revision_id,author_id,metadata,changelog,
                 state,variant_set_sha256,dispatch_generation,next_dispatch_at)
-            VALUES ({version_id},{number},{revision_id},{author},{metadata},{changelog},'pending',{digest},1,{deadline})
+            VALUES ({version_id},{number},{revision_id},{author},{metadata},{changelog},{state},{digest},{generation},{deadline})
             RETURNING *"
         )
         .insert_returning_as::<PluginRevision>()
