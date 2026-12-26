@@ -12,6 +12,7 @@ pub fn distribution(route: &mut Router) {
             inertia::middleware(marketplace::PublicMarket),
         ))
         .group(|route| {
+            route.get("/", marketplace::index);
             route.get("/marketplace/index.html", marketplace::index);
         });
     route.get("/marketplace/catalog.json", distribution::index);
