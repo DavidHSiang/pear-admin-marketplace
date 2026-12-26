@@ -1,5 +1,6 @@
 pub mod downloads;
 mod plugin;
+pub mod publication;
 pub mod review;
 pub mod revision;
 pub mod snapshot;

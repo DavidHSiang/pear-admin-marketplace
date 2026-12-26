@@ -6,8 +6,8 @@ use laravel::{
 };
 use serde_json::json;
 
+use crate::models::publication;
 use crate::models::{User, review};
-use crate::release;
 
 #[middleware]
 pub async fn require_reviewer(auth: Auth<User>, request: Request, next: Next) -> laravel::Result<Response> {
@@ -29,10 +29,8 @@ async fn workspace(user: User, selected: Option<u64>) -> laravel::Result<Page> {
         let item = queue.iter().find(|item| item.id == id).or_abort(404)?;
         let submission = review::submission(&user, id).await?;
         let mut detail = serde_json::to_value(item)?;
-        let active = crate::models::snapshot::current().await?;
-        let current = active
-            .and_then(|s| release::validate_catalog(s.catalog.as_bytes()).ok())
-            .and_then(|c| c.plugins.into_iter().find(|p| p.id == item.plugin_key));
+        let (current, preview) = publication::preview(item, &submission).await?;
+        detail["preview"] = json!(preview);
         detail["current"] = json!(current);
         detail["revision"] = json!(submission);
         Some(detail)

@@ -226,3 +226,50 @@ async fn returning_and_resubmitting_preserves_original_reason_and_public_snapsho
     assert_eq!(snapshot::current().await?.unwrap().id, original);
     Ok(())
 }
+
+#[laravel::test(app=isolated_storage)]
+async fn preview_validates_all_bytes_and_never_registers_private_uploads(app: Application) -> laravel::Result<()> {
+    let original = baseline().await?;
+    let author = Author::new().await?;
+    let revision = author.submit(&app, "1.0", &["sqlite", "mysql"]).await?;
+    let id = revision.id;
+    let reviewer = reviewer().await?;
+    let url = format!("/reviews/{id}");
+    let response = app.get(&url).acting_as(&reviewer).await;
+    response
+        .assert_ok()
+        .assert_inertia()
+        .equals("detail.preview.generation", 1)
+        .equals("detail.preview.issues", json!([]))
+        .equals("detail.preview.count", 11);
+    let preview = response.assert_inertia().page().props["detail"]["preview"].clone();
+    assert!((1..=1048576).contains(&preview["bytes"].as_u64().unwrap()));
+    assert_eq!(preview["catalog_sha256"].as_str().unwrap().len(), 64);
+    let files = app::models::revision::variants(id).await?;
+    assert_eq!(files.len(), 2);
+    let first = &files[0];
+    let private = app::models::revision::quarantine_path(&first.private_key)?;
+    let proposed = format!(
+        "/marketplace/packages/{}/{}-{}.zip",
+        first.driver, author.plugin.plugin_key, first.sha256
+    );
+    app.get(&proposed).await.assert_not_found();
+    let good = std::fs::read(&private)?;
+    std::fs::write(&private, vec![0; good.len()])?;
+    app.get(&url)
+        .acting_as(&reviewer)
+        .await
+        .assert_inertia()
+        .equals("detail.preview.catalog_sha256", json!(null));
+    std::fs::write(&private, good)?;
+    std::fs::remove_file(app::models::revision::quarantine_path(&files[1].private_key)?)?;
+    app.get(&url)
+        .acting_as(&reviewer)
+        .await
+        .assert_inertia()
+        .equals("detail.preview.catalog_sha256", json!(null));
+    app.get(&proposed).await.assert_not_found();
+    app.assert_database_count("package_identities", 31).await;
+    assert_eq!(snapshot::current().await?.unwrap().id, original);
+    Ok(())
+}

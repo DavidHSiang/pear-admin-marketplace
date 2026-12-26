@@ -296,7 +296,7 @@ pub(crate) async fn submit(user: &User, plugin_id: u64, version_id: u64, revisio
     }).await
 }
 
-fn complete_report(revision: &PluginRevision, files: &[RevisionVariant]) -> bool {
+pub(crate) fn complete_report(revision: &PluginRevision, files: &[RevisionVariant]) -> bool {
     let Some(report) = &revision.validation_report else {
         return false;
     };
