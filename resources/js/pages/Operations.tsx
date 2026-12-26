@@ -194,6 +194,18 @@ function Audit({ filters, events }: Pick<Props, 'filters' | 'events'>) {
                                     name={key}
                                     id={key}
                                     defaultValue={filters[key]}
+                                    maxLength={key === 'actor' ? 255 : 19}
+                                    pattern={key === 'revision' ? '[1-9][0-9]{0,18}' : undefined}
+                                    title={key === 'revision' ? '请填写正整数修订 ID。' : undefined}
+                                    onInput={(event) => {
+                                        const input = event.currentTarget;
+                                        if (key === 'revision')
+                                            input.setCustomValidity(
+                                                input.value.length === 19 && input.value > '9223372036854775807'
+                                                    ? '修订 ID 超出范围。'
+                                                    : '',
+                                            );
+                                    }}
                                     aria-invalid={!!errors[key]}
                                 />
                                 <Notice>{errors[key]}</Notice>

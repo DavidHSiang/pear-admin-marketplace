@@ -29,6 +29,8 @@ function Search({ filters, operations }: { filters: Filters; operations: boolean
                             id="plugin"
                             name="plugin"
                             maxLength={64}
+                            pattern="[A-Za-z][A-Za-z0-9_\x2D]{0,63}"
+                            title="插件 ID 以字母开头，只能包含字母、数字、短横线和下划线。"
                             defaultValue={filters.plugin}
                             spellCheck="false"
                             autoCapitalize="none"
