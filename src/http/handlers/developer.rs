@@ -10,7 +10,7 @@ use laravel::{
 use serde_json::json;
 
 use crate::{
-    models::{Plugin, PluginPolicy, User},
+    models::{Plugin, PluginPolicy, User, revision},
     release,
 };
 
@@ -42,8 +42,15 @@ async fn workspace(user: User, plugin: Option<Plugin>) -> laravel::Result<Page> 
     let plugins = db::query!("SELECT id,plugin_key,name,category FROM plugins WHERE owner_id={owner} ORDER BY id DESC")
         .select_as::<PluginSummary>()
         .await?;
+    let versions = match &plugin {
+        Some(selected) => revision::history(selected.id).await?,
+        None => Vec::new(),
+    };
     let user = json!({"id":user.id,"name":user.name,"email":user.email,"role":user.role});
-    Ok(inertia::render("Developer/Workspace", props! {user, plugins, plugin}))
+    Ok(inertia::render(
+        "Developer/Workspace",
+        props! {user, plugins, plugin, versions},
+    ))
 }
 
 #[laravel::input]

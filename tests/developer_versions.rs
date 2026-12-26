@@ -1,3 +1,8 @@
+#[path = "developer/checks.rs"]
+mod checks;
+#[path = "developer/revision_schema.rs"]
+mod revision_schema;
+
 use app::models::User;
 use laravel::testing::prelude::*;
 
@@ -213,6 +218,3 @@ async fn version_and_upload_validation_preserve_ownership(app: Application) -> l
     app.assert_database_empty("revision_variants").await;
     Ok(())
 }
-
-#[path = "developer/revision_schema.rs"]
-mod revision_schema;

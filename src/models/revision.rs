@@ -190,10 +190,7 @@ impl From<&Plugin> for Metadata {
 }
 
 pub(crate) async fn owned_plugin(user: &User, plugin_id: u64) -> laravel::Result<Plugin> {
-    let plugin = Plugin::query()
-        .filter(Plugin::id.eq(plugin_id) & Plugin::owner_id.eq(user.id))
-        .first_or_fail()
-        .await?;
+    let plugin = Plugin::owned_by(user, plugin_id).await?;
     user.authorize(PluginPolicy::update, &plugin).await?;
     Ok(plugin)
 }

@@ -1,13 +1,13 @@
 use laravel::{
     auth::{Authenticate, RedirectIfAuthenticated, RequireVerifiedEmail},
-    http::middleware::Throttle,
+    http::middleware::{LimitUploads, Throttle},
     prelude::*,
 };
 
 use crate::http::{
     handlers::{
         account::{registrations, sessions, verification},
-        developer,
+        developer, revisions,
     },
     middleware::private_pages,
 };
@@ -38,6 +38,13 @@ pub fn routes(route: &mut Router) {
                 route.post("/developer/plugins", developer::store);
                 route.get("/developer/plugins/{plugin}", developer::show);
                 route.patch("/developer/plugins/{plugin}", developer::update);
+                route.post("/developer/plugins/{plugin}/versions", revisions::versions::store);
+                route
+                    .post(
+                        "/developer/plugins/{plugin}/versions/{version}/revisions",
+                        revisions::store,
+                    )
+                    .middleware(LimitUploads::bytes(68157440));
             });
         });
     });
