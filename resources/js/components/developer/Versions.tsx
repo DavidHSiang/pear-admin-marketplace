@@ -1,9 +1,10 @@
-import { Form } from '@inertiajs/react';
+import { Form, router } from '@inertiajs/react';
 import { useState } from 'react';
 import { states, type Version } from '@/types/revision';
 import { focusError, Notice } from './DeveloperShell';
 import { RevisionHistory, RevisionMeta } from './RevisionSummary';
 import { RevisionEditor } from './RevisionEditor';
+import { ValidationReport } from './ValidationReport';
 
 function CreateVersion({ path, cancel, saved }: { path: string; cancel: () => void; saved: () => void }) {
     return (
@@ -57,6 +58,7 @@ function CreateVersion({ path, cancel, saved }: { path: string; cancel: () => vo
 }
 
 export function Versions({ pluginId, versions }: { pluginId: number; versions: Version[] }) {
+    const [busy, setBusy] = useState(false);
     const [creating, setCreating] = useState(false);
     const [selected, setSelected] = useState<number>();
     const current = versions.find((version) => version.id === selected) ?? versions[0];
@@ -76,7 +78,12 @@ export function Versions({ pluginId, versions }: { pluginId: number; versions: V
                 <div className="panel-heading">
                     <h2>{creating ? '新建版本' : '插件版本'}</h2>
                     {!creating && (
-                        <button type="button" className={current ? 'secondary' : 'primary'} onClick={create}>
+                        <button
+                            type="button"
+                            className={current ? 'secondary' : 'primary'}
+                            disabled={busy}
+                            onClick={create}
+                        >
                             新建版本
                         </button>
                     )}
@@ -95,6 +102,7 @@ export function Versions({ pluginId, versions }: { pluginId: number; versions: V
                         <div className="version-line">
                             <select
                                 aria-label="选择版本"
+                                disabled={busy}
                                 value={current.id}
                                 onChange={(event) => setSelected(Number(event.target.value))}
                             >
@@ -108,10 +116,15 @@ export function Versions({ pluginId, versions }: { pluginId: number; versions: V
                             <strong aria-live="polite" className={'state ' + head.state}>
                                 {states[head.state]}
                             </strong>
+                            <button type="button" disabled={busy} onClick={() => router.reload({ only: ['versions'] })}>
+                                刷新状态
+                            </button>
                         </div>
+                        <ValidationReport report={head.validation_report} />
                         <RevisionMeta revision={head} />
                         {canEdit ? (
                             <RevisionEditor
+                                setBusy={setBusy}
                                 key={current.id}
                                 head={head}
                                 path={path + '/' + current.id + '/revisions'}

@@ -1,6 +1,8 @@
 import { categories, drivers, formatSize } from '@/marketplace/catalog';
 import { states, type Revision, type Variant } from '@/types/revision';
 
+import { ValidationReport } from './ValidationReport';
+
 const dates = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' });
 
 function when(timestamp: string) {
@@ -75,6 +77,7 @@ export function RevisionHistory({ revisions }: { revisions: Revision[] }) {
                     <div className="history-body">
                         <p className="long-copy">{revision.changelog || '未填写更新说明'}</p>
                         <RevisionMeta revision={revision} />
+                        <ValidationReport report={revision.validation_report} />
                         <Digest label="整组 SHA-256" value={revision.variant_set_sha256} />
                         {revision.variants.map((item) => (
                             <div key={item.driver}>

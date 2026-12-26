@@ -457,3 +457,39 @@
         }
     }
 }
+
+.market.developer {
+    .version-line button {
+        margin-left: auto;
+    }
+    .validation-report {
+        margin-bottom: 16px;
+        font-size: 14px;
+    }
+    .validation-report h3 {
+        font-weight: 600;
+        margin-block: 8px 4px;
+    }
+    .validation-report[open] {
+        background: var(--canvas);
+        border-radius: 8px;
+        padding: 4px 16px 12px;
+    }
+    .validation-report ul {
+        display: grid;
+        gap: 8px;
+    }
+    .validation-report li {
+        white-space: pre-wrap;
+    }
+    .conflict {
+        display: grid;
+        gap: 12px;
+    }
+    .file-button:hover {
+        background: var(--canvas);
+    }
+    .revision-form[aria-busy='true'] .actions {
+        opacity: 0.7;
+    }
+}
