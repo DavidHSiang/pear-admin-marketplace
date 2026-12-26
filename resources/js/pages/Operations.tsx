@@ -23,6 +23,9 @@ type EventRow = {
     reason: string;
     revision_id: number | null;
     generation: number | null;
+    from_snapshot_id: number | null;
+    to_snapshot_id: number | null;
+    path: string | null;
     created_at: string;
 };
 type Filters = { from: string; to: string; actor: string; revision: string };
@@ -40,6 +43,7 @@ const actions: Record<string, string> = {
     returned: '退回修改',
     published: '发布',
     activated: '激活目录',
+    initialized: '初始化禁用记录',
     delisted: '下架',
     withdrawn: '紧急撤回',
     restored: '恢复',
@@ -238,6 +242,13 @@ function Audit({ filters, events }: Pick<Props, 'filters' | 'events'>) {
                                     {event.revision_id !== null && ' · 修订 ID ' + event.revision_id}
                                     {event.generation !== null && ' · 目录代次 ' + event.generation}
                                 </p>
+                                {(event.from_snapshot_id || event.to_snapshot_id) && (
+                                    <p className="hint">
+                                        快照 {event.from_snapshot_id ? '#' + event.from_snapshot_id : '无'} →{' '}
+                                        {event.to_snapshot_id ? '#' + event.to_snapshot_id : '无'}
+                                    </p>
+                                )}
+                                {event.path && <code>{event.path}</code>}
                                 {event.reason && <p className="long-copy">{event.reason}</p>}
                             </div>
                         </li>
