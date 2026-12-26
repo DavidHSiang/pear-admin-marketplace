@@ -48,7 +48,7 @@ pub(crate) fn directory() -> laravel::Result<PathBuf> {
     Ok(actual)
 }
 
-#[derive(Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Head {
     sequence: u64,
@@ -147,6 +147,10 @@ fn entry_name(sequence: u64) -> String {
 }
 
 fn trusted_entries() -> laravel::Result<Vec<Entry>> {
+    read_chain(None)
+}
+
+fn read_chain(next: Option<&str>) -> laravel::Result<Vec<Entry>> {
     let dir = directory()?;
     let head: Head = read_file(&dir.join("head.json"))?;
     let mut previous = Head::empty();
@@ -165,7 +169,23 @@ fn trusted_entries() -> laravel::Result<Vec<Entry>> {
             count += 1;
         }
     }
-    if previous != head || count != head.sequence {
+    if let Some(expected) = next {
+        let sequence = head.sequence.checked_add(1).ok_or_else(|| Error::msg("禁用序号超限"))?;
+        let path = dir.join(entry_name(sequence));
+        if !path.symlink_metadata()?.is_file() {
+            return Err(Error::msg("下一条禁用记录异常"));
+        }
+        let bytes = fs::read(path)?;
+        if release::sha256(&bytes) != expected {
+            return Err(Error::msg("下一条禁用文件与确认摘要不符"));
+        }
+        let event: Entry = serde_json::from_slice(&bytes)?;
+        if event != Entry::new(previous.clone(), event.payload.0.clone())? {
+            return Err(Error::msg("下一条记录与原有禁用链不符"));
+        }
+        entries.push(event);
+    }
+    if previous != head || count != entries.len() {
         return Err(Error::msg("独立禁用水位与记录不符"));
     }
     Ok(entries)
@@ -347,6 +367,55 @@ async fn replay_audit(tx: &mut db::Transaction<'_>, entry: &Entry) -> laravel::R
     .insert()
     .await?;
     Ok(())
+}
+
+pub(crate) async fn repair_head(tx: &mut db::Transaction<'_>, event_sha256: &str) -> laravel::Result<()> {
+    let expected = event_sha256.to_owned();
+    let mut entries = task::spawn_blocking(move || read_chain(Some(&expected))).await??;
+    let event = entries.pop().ok_or_else(|| Error::msg("没有待接续的禁用记录"))?;
+    if registered(tx).await? != entries {
+        return Err(Error::msg("数据库与原水位不符，拒绝修复"));
+    }
+    let decision = &event.payload;
+    let actor_id = decision.actor_id;
+    let operator = db::query!(
+        tx,
+        "SELECT name FROM users WHERE id={actor_id} AND role='operator' AND email_verified_at IS NOT NULL FOR SHARE"
+    )
+    .scalar::<String>()
+    .await?;
+    let all = listed_packages(tx).await?;
+    let target = all
+        .iter()
+        .find(|item| item.path == decision.path)
+        .ok_or_else(|| Error::msg("禁用目标与原目录不符"))?;
+    let expected_hash = match decision.mode.as_str() {
+        "delist" => None,
+        "withdraw" => Some(target.sha256.to_ascii_lowercase()),
+        _ => return Err(Error::msg("无效的禁用动作")),
+    };
+    let expected_paths = target_paths(&all, &target.path, expected_hash.as_deref());
+    if decision.generation != snapshot::generation(tx).await? + 1
+        || decision.revision_id != target.revision_id
+        || decision.hash != expected_hash
+        || !expected_paths.iter().eq(decision.paths.iter())
+        || operator.as_ref() != Some(&decision.actor)
+        || decision.reason.trim().is_empty()
+        || decision.reason.chars().count() > 2000
+    {
+        return Err(Error::msg("未完成的禁用决定与操作者、代次或停发范围不符"));
+    }
+    register(tx, &event).await?;
+    replay_audit(tx, &event).await?;
+    let expected = event_sha256.to_owned();
+    task::spawn_blocking(move || -> laravel::Result<()> {
+        if read_chain(Some(&expected))?.last() != Some(&event) {
+            return Err(Error::msg("核对期间禁用记录发生变化"));
+        }
+        persist(&directory()?, "head.json", &event.head(), true)
+    })
+    .await??;
+    verify(tx).await
 }
 
 // Recovery only advances a verified database prefix. Never copy a backup's watermark over the live one.
@@ -546,6 +615,18 @@ pub async fn preview(mode: &str, path: &str) -> laravel::Result<Option<Preview>>
     .await
 }
 
+fn target_paths(all: &[ListedPackage], path: &str, hash: Option<&str>) -> BTreeSet<String> {
+    let mut paths = BTreeSet::from([path.to_owned()]);
+    if let Some(digest) = hash {
+        paths.extend(
+            all.iter()
+                .filter(|entry| entry.sha256.eq_ignore_ascii_case(digest))
+                .map(|p| p.path.clone()),
+        );
+    }
+    paths
+}
+
 async fn candidate(tx: &mut db::Transaction<'_>, mode: &str, path: &str) -> laravel::Result<Option<Preview>> {
     if !matches!(mode, "delist" | "withdraw") {
         return Ok(None);
@@ -567,16 +648,10 @@ async fn candidate(tx: &mut db::Transaction<'_>, mode: &str, path: &str) -> lara
     let source = release::validate_catalog(current.catalog.as_bytes()).map_err(Error::msg)?;
     snapshot::ensure_enabled(tx, &source).await?;
     let hash = (mode == "withdraw").then(|| target.sha256.to_ascii_lowercase());
-    let mut disabled = Disabled::default();
-    disabled.paths.insert(path.to_owned());
-    if let Some(digest) = &hash {
-        disabled.hashes.insert(digest.clone());
-        disabled.paths.extend(
-            all.iter()
-                .filter(|entry| entry.sha256.eq_ignore_ascii_case(digest))
-                .map(|p| p.path.clone()),
-        );
-    }
+    let disabled = Disabled {
+        paths: target_paths(&all, path, hash.as_deref()),
+        hashes: hash.iter().cloned().collect(),
+    };
     let (result, mut affected) = disabled.prune(&source)?;
     for item in all.iter().filter(|p| !p.active && disabled.paths.contains(&p.path)) {
         affected.push(format!(

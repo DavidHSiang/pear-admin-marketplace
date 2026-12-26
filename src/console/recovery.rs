@@ -56,8 +56,46 @@ async fn recovery(
             .await
             .map(|sequence| serde_json::json!({"sequence":sequence}))
     } else {
-        run(restore_database.as_deref(), actor, reason, export).await
+        run(restore_database.as_deref().map(Change::Restore), actor, reason, export).await
     };
+    report(result, console)
+}
+
+/// 仅用于禁用事件已持久化、但当前水位尚未更新时的离线修复。
+#[command("marketplace:repair-head")]
+async fn repair_head(
+    #[arg(long)] event_sha256: String,
+    #[arg(long)] writes_paused: bool,
+    #[arg(long)] actor: String,
+    #[arg(long)] reason: String,
+    console: &mut Console,
+) -> u8 {
+    let actor = actor.trim();
+    let reason = reason.trim();
+    if !writes_paused
+        || event_sha256.len() != 64
+        || !event_sha256.bytes().all(|c| c.is_ascii_hexdigit())
+        || actor.is_empty()
+        || actor.chars().count() > 255
+        || reason.is_empty()
+        || reason.chars().count() > 2000
+    {
+        console.error("须暂停全部写入，确认下一条记录文件的 SHA-256，并注明修复操作者和原因。");
+        return 2;
+    }
+    report(
+        run(Some(Change::Repair(&event_sha256)), actor, reason, None).await,
+        console,
+    )
+}
+
+#[derive(Clone, Copy)]
+enum Change<'a> {
+    Restore(&'a str),
+    Repair(&'a str),
+}
+
+fn report(result: laravel::Result<serde_json::Value>, console: &mut Console) -> u8 {
     match result {
         Ok(summary) => {
             console.line(summary.to_string());
@@ -71,7 +109,7 @@ async fn recovery(
 }
 
 async fn run(
-    database: Option<&str>,
+    change: Option<Change<'_>>,
     actor: &str,
     reason: &str,
     export: Option<PathBuf>,
@@ -81,17 +119,25 @@ async fn run(
             .await?
             .ok_or_else(|| Error::msg("当前没有已激活目录"))?;
         let mut current = find_snapshot(tx, from).await?;
-        if let Some(database) = database {
-            require_restore_database(tx, database).await?;
-            withdrawal::replay(tx).await?;
+        let mut catalog = verify_history(tx, &current).await?;
+        match change {
+            Some(Change::Restore(database)) => {
+                require_restore_database(tx, database).await?;
+                withdrawal::replay(tx).await?;
+            }
+            Some(Change::Repair(digest)) => withdrawal::repair_head(tx, digest).await?,
+            None => {}
         }
         withdrawal::verify(tx).await?;
         let sequence = db::query!(tx, "SELECT coalesce(max(sequence),0) FROM disable_events")
             .scalar::<u64>()
             .await?
             .ok_or_else(|| Error::msg("缺少禁用记录水位"))?;
-        let mut catalog = verify_history(tx, &current).await?;
-        if let Some(database) = database {
+        if let Some(change) = change {
+            let (action, database, event_sha256) = match change {
+                Change::Restore(name) => ("restored", Some(name), None),
+                Change::Repair(digest) => ("repaired", None, Some(digest)),
+            };
             let filtered = withdrawal::filtered_catalog(tx, &catalog).await?;
             if filtered.plugins != catalog.plugins || filtered.connector.is_some() != catalog.connector.is_some() {
                 let bytes = serde_json::to_string(&filtered)?;
@@ -114,14 +160,15 @@ async fn run(
                 Audit {
                     actor_id: None,
                     actor: actor.into(),
-                    action: "restored".into(),
+                    action: action.into(),
                     reason: reason.into(),
                     revision_id: None,
                     from_snapshot_id: Some(from),
                     to_snapshot_id: Some(current.id),
                     generation,
                     details: serde_json::json!({
-                        "database":database, "sequence":sequence, "catalog_sha256":current.catalog_sha256
+                        "database":database, "sequence":sequence, "catalog_sha256":current.catalog_sha256,
+                        "event_sha256":event_sha256
                     }),
                 },
             )

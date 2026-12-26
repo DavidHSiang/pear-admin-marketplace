@@ -244,3 +244,101 @@ async fn only_an_explicit_upgrade_of_an_untouched_legacy_database_can_initialize
     assert!(!marker.exists());
     Ok(())
 }
+
+#[laravel::test(app=isolated_market)]
+async fn offline_repair_requires_the_unique_next_event_and_the_original_business_state(
+    app: Application,
+) -> laravel::Result<()> {
+    snapshot::activate(&official()).await?;
+    let actor = operator().await?;
+    let first = preview(&app, &actor, "delist", LOG).await;
+    app.post(CONFIRM)
+        .acting_as(&actor)
+        .json(first)
+        .await
+        .assert_redirect_to(CONSOLE);
+    let from = snapshot::current().await?.unwrap().id;
+    let marker = ledger().join("head.json");
+    let prefix = fs::read(&marker)?;
+    let second = preview(&app, &actor, "withdraw", HELLO).await;
+    app.post(CONFIRM)
+        .acting_as(&actor)
+        .json(second)
+        .await
+        .assert_redirect_to(CONSOLE);
+    // Simulate a durable event file, no head replacement and a rolled-back database transaction.
+    db::query!("UPDATE current_snapshot SET snapshot_id={from}, generation=2")
+        .update()
+        .await?;
+    db::query!("DELETE FROM audit_events WHERE action='withdrawn'")
+        .delete()
+        .await?;
+    db::query!("DELETE FROM disabled_hashes WHERE sequence=2")
+        .delete()
+        .await?;
+    db::query!("DELETE FROM disabled_paths WHERE sequence=2")
+        .delete()
+        .await?;
+    db::query!("DELETE FROM disable_events WHERE sequence=2")
+        .delete()
+        .await?;
+    fs::write(&marker, &prefix)?;
+    let event = ledger().join("event-00000000000000000002.json");
+    let bytes = fs::read(&event)?;
+    let digest = release::sha256(&bytes);
+    let args = [
+        "marketplace:repair-head",
+        "--writes-paused",
+        "--event-sha256",
+        &digest,
+        "--actor",
+        "maintainer",
+        "--reason",
+        "断电修复",
+    ];
+    app.get("/marketplace/catalog.json").await.assert_status(503);
+    app.command("marketplace:recovery --check-journal")
+        .await
+        .assert_exit_code(1);
+    let mut wrong = args;
+    wrong[3] = "0";
+    app.command_args(wrong).await.assert_exit_code(2);
+    let fake = "0".repeat(64);
+    wrong[3] = &fake;
+    app.command_args(wrong).await.assert_exit_code(1);
+    fs::remove_file(&event)?;
+    app.command_args(args).await.assert_exit_code(1);
+    fs::write(&event, b"{}")?;
+    let corrupt = release::sha256(b"{}");
+    wrong[3] = &corrupt;
+    app.command_args(wrong).await.assert_exit_code(1);
+    fs::write(&event, &bytes)?;
+    let extra = ledger().join("event-00000000000000000004.json");
+    fs::write(&extra, &bytes)?;
+    app.command_args(args).await.assert_exit_code(1);
+    fs::remove_file(extra)?;
+    let id = actor.id;
+    db::query!("UPDATE users SET role='developer' WHERE id={id}")
+        .update()
+        .await?;
+    app.command_args(args).await.assert_exit_code(1);
+    db::query!("UPDATE users SET role='operator' WHERE id={id}")
+        .update()
+        .await?;
+    assert_eq!(fs::read(&marker)?, prefix);
+    app.assert_database_count("disable_events", 1).await;
+    app.command_args(args).await.assert_successful();
+    app.command_args(args).await.assert_exit_code(1);
+    app.assert_database_count("disable_events", 2).await;
+    app.assert_database_has("audit_events", json!({"action":"withdrawn","reason":"请停发该包"}))
+        .await;
+    app.assert_database_has(
+        "audit_events",
+        json!({"action":"repaired","actor":"maintainer","reason":"断电修复"}),
+    )
+    .await;
+    app.get("/marketplace/catalog.json").await.assert_ok();
+    app.get(format!("/marketplace/{ALIAS}")).await.assert_status(410);
+    app.get(format!("/marketplace/{LOG}")).await.assert_status(410);
+    Ok(())
+}
