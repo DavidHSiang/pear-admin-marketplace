@@ -1,7 +1,11 @@
 use std::{env, fs::File, io::Read};
 
 use app::{models::snapshot, release};
-use laravel::testing::prelude::*;
+use laravel::{
+    http::{IntoResponse, Method},
+    testing::prelude::*,
+    view::Html,
+};
 use sha2::{Digest, Sha256};
 use zip::ZipArchive;
 
@@ -52,6 +56,9 @@ async fn anonymous_market_leads_to_the_archived_sqlite_zip(app: Application) -> 
         .assert_ok()
         .assert_header_missing("set-cookie")
         .assert_header_missing("location");
+    response
+        .assert_header("x-content-type-options", "nosniff")
+        .assert_header("x-frame-options", "SAMEORIGIN");
     let catalog = response.json();
     let plugins = catalog["plugins"].as_array().unwrap();
     let dict = plugins.iter().find(|plugin| plugin["id"] == "dict").unwrap();
@@ -68,6 +75,9 @@ async fn anonymous_market_leads_to_the_archived_sqlite_zip(app: Application) -> 
         .assert_ok()
         .assert_header_missing("set-cookie")
         .assert_header_missing("location");
+    package
+        .assert_header("x-content-type-options", "nosniff")
+        .assert_header("x-frame-options", "SAMEORIGIN");
     assert_eq!(package.bytes(), original.as_slice());
     assert_eq!(download["size"], original.len());
     assert_eq!(download["sha256"], hex::encode(Sha256::digest(package.bytes())));
@@ -103,4 +113,142 @@ async fn only_a_unique_embed_and_driver_lock_a_market_visit(app: Application) {
         .assert_inertia()
         .equals("embedMode", "invalid")
         .equals("lockedDriver", serde_json::Value::Null);
+}
+
+const EMBED: &str = "/marketplace/index.html?db=sqlite&embed=1";
+const DENY: &str = "frame-ancestors 'none'";
+
+fn trusted_hosts() -> Application {
+    app::testing::configure()
+        .with_env("MARKET_FRAME_ANCESTORS", "https://admin.example,http://localhost:32123")
+        .with_routing(|routing, _| {
+            routing.web(|route| {
+                route.get("/test/review", async || {
+                    Html::raw("private review").with_header(
+                        "content-security-policy",
+                        "default-src 'self'; frame-ancestors *; object-src 'none'",
+                    )
+                });
+            });
+        })
+        .create()
+}
+
+#[laravel::test(app=trusted_hosts)]
+async fn only_an_embedded_public_document_allows_trusted_ancestors(app: Application) {
+    for path in [
+        EMBED,
+        "/marketplace/index.html?embed=1&db=unknown",
+        "/marketplace/index.html?embed=1",
+        "/marketplace/index.html?embed=1&db=postgres&db=mysql",
+    ] {
+        let html = app
+            .get(path)
+            .header("origin", "https://untrusted.example")
+            .header("referer", "https://untrusted.example/")
+            .await;
+        html.assert_ok()
+            .assert_header_missing("set-cookie")
+            .assert_header_missing("x-frame-options")
+            .assert_header(
+                "content-security-policy",
+                "frame-ancestors https://admin.example http://localhost:32123",
+            )
+            .assert_header("cache-control", "no-store")
+            .assert_header("referrer-policy", "no-referrer")
+            .assert_header("x-content-type-options", "nosniff");
+        if path != EMBED {
+            html.assert_inertia().equals("embedMode", "invalid");
+        }
+    }
+    for path in [
+        "/",
+        PAGE,
+        "/?db=sqlite&embed=1",
+        "/marketplace/index.html?embed=0&db=mysql",
+        "/marketplace/index.html?embed=1&db=mysql&%65mbed=1",
+    ] {
+        app.get(path)
+            .await
+            .assert_ok()
+            .assert_header("content-security-policy", DENY)
+            .assert_header("x-frame-options", "DENY")
+            .assert_header("x-content-type-options", "nosniff");
+    }
+    app.request(Method::HEAD, EMBED)
+        .await
+        .assert_ok()
+        .assert_header("x-frame-options", "DENY");
+    let page = app.get(EMBED).await.assert_inertia();
+    app.get(EMBED)
+        .header("x-inertia", "true")
+        .header("x-inertia-version", &page.page().version)
+        .await
+        .assert_ok()
+        .assert_header("x-inertia", "true")
+        .assert_header("x-frame-options", "SAMEORIGIN")
+        .assert_header("x-content-type-options", "nosniff")
+        .assert_header_missing("content-security-policy")
+        .assert_header_missing("set-cookie");
+}
+
+#[laravel::test(app=trusted_hosts)]
+async fn sensitive_and_error_documents_keep_their_other_protections(app: Application) {
+    app.get("/test/review?db=sqlite&embed=1")
+        .await
+        .assert_ok()
+        .assert_see("private review")
+        .assert_header("x-frame-options", "DENY")
+        .assert_header(
+            "content-security-policy",
+            "default-src 'self'; object-src 'none'; frame-ancestors 'none'",
+        )
+        .assert_header("x-content-type-options", "nosniff");
+    app.get("/missing?embed=1&db=mysql")
+        .await
+        .assert_not_found()
+        .assert_header("x-frame-options", "DENY")
+        .assert_header("content-security-policy", DENY);
+}
+
+#[laravel::test]
+async fn any_invalid_origin_disables_the_entire_list() {
+    for origin in [
+        "",
+        "*",
+        "https://*.example",
+        "https://admin.example/",
+        "https://admin.example/path",
+        "https://admin.example?query",
+        "https://admin.example#part",
+        "https://user@admin.example",
+        "http://admin.example:8080",
+        "http://localhost",
+        "http://localhost:0",
+        "http://localhost:99999",
+        "https://admin.example;script-src",
+        "https://admin.example\nhttps://evil.example",
+        "https://admin.example https://evil.example",
+        "https://admin.example,",
+        "https://admin.example,http://remote.example",
+        "https://admin.example,,https://other.example",
+    ] {
+        let app = app::testing::configure()
+            .with_env("MARKET_FRAME_ANCESTORS", origin)
+            .create();
+        app.get(EMBED)
+            .header("origin", "https://admin.example")
+            .await
+            .assert_ok()
+            .assert_header("x-frame-options", "DENY")
+            .assert_header("content-security-policy", DENY);
+    }
+    let app = app::testing::configure()
+        .with_env("MARKET_FRAME_ANCESTORS", "https://admin.example:8443")
+        .create();
+    app.get(EMBED)
+        .await
+        .assert_ok()
+        .assert_header_missing("x-frame-options")
+        .assert_header("content-security-policy", "frame-ancestors https://admin.example:8443");
 }
