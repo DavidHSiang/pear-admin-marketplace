@@ -12,16 +12,27 @@ const labels = { postgres: 'PostgreSQL', mysql: 'MySQL', sqlite: 'SQLite' };
 const proxyOrigin = 'http://' + host + ':' + config.port;
 const endpoint = proxyOrigin + '/marketplace/index.html';
 const route = '/system/marketplace/';
+const frameHost = 'http://localhost:' + (config.port + 5);
 const allowed = drivers.map((driver) => {
     const { origin } = config[driver];
     assert.match(origin, /^http:\/\/localhost:\d+$/, '只使用隔离测试后台的 localhost 端口');
     return origin;
 });
 
+allowed.push(frameHost);
+
 function proxyTo(upstream) {
     const server = createServer((req, res) => {
         if (req.headers.host !== new URL(proxyOrigin).host || !req.url.startsWith('/') || req.method !== 'GET') {
             return res.writeHead(400).end();
+        }
+        if (req.url === '/set-probe') {
+            return res
+                .writeHead(200, {
+                    'content-type': 'text/html',
+                    'set-cookie': 'thirdparty=1; Secure; SameSite=None; HttpOnly; Path=/',
+                })
+                .end();
         }
         if (req.url === '/probe') {
             // No cookie values leave the proxy. Compare first-party and embedded browser behavior.
@@ -59,7 +70,13 @@ function policy(headers, embed) {
     assert.ok(frames, '缺少 frame-ancestors');
     if (embed) {
         assert.deepEqual(values('x-frame-options'), [], '反代不能增加冲突的 X-Frame-Options');
-        assert.deepEqual(frames.split(/\s+/).slice(1).sort(), [...allowed].sort());
+        assert.deepEqual(
+            frames
+                .split(/\s+/)
+                .slice(1)
+                .sort((a, b) => a.localeCompare(b)),
+            [...allowed].sort((a, b) => a.localeCompare(b)),
+        );
     } else {
         assert.equal(frames, "frame-ancestors 'none'");
         assert.deepEqual(values('x-frame-options'), ['DENY']);
@@ -79,12 +96,16 @@ async function downloadDict(page, root, driver, expected) {
     const detail = root.getByRole('link', { name: '数据字典', exact: true });
     await detail.focus();
     await detail.press('Enter');
+    const title = root.getByRole('heading', { level: 1, name: '数据字典', exact: true });
+    await title.waitFor();
+    assert.equal(await title.evaluate((el) => el.ownerDocument.location.hash), '#plugin/dict');
     const link = root.getByRole('link', { name: '下载 ZIP · 数据字典 · ' + labels[driver], exact: true });
     await link.waitFor();
     const url = new URL(await link.getAttribute('href'), endpoint);
     assert.equal(url.origin, proxyOrigin);
     assert.equal(url.pathname, expected.path);
     const [download] = await Promise.all([page.waitForEvent('download'), link.press('Enter')]);
+    assert.equal(download.url(), url.href);
     const data = readFileSync(await download.path());
     assert.equal(data.length, expected.bytes);
     assert.equal(sha256(data), expected.sha256);
@@ -113,7 +134,7 @@ async function loginAndEmbed(browser, entry, driver, expected) {
             disableThirdPartyCookieMetadata: true,
             disableThirdPartyCookieHeuristics: true,
         });
-        await ctx.addCookies([{ name: 'thirdparty', value: '1', url: proxyOrigin, secure: true, sameSite: 'None' }]);
+        await page.goto(proxyOrigin + '/set-probe');
         await page.goto(proxyOrigin + '/probe');
         assert.equal(await page.locator('body').innerText(), 'present');
         await page.goto(origin);
@@ -160,13 +181,18 @@ async function verifyFrames(browser, entry) {
     const sandbox = createServer((_, res) =>
         res.writeHead(200, { 'content-type': 'text/html' }).end('<body>untrusted</body>'),
     );
+    const local = createServer((_, res) =>
+        res.writeHead(200, { 'content-type': 'text/html' }).end('<body>test frame</body>'),
+    );
     const ctx = await browser.newContext();
     try {
         const port = await listen(sandbox);
         const outsider = 'http://localhost:' + port;
-        const authorized = allowed[0] + '/test-embed-shell';
+        const authorized = frameHost;
+        local.listen(config.port + 5, host);
+        await once(local, 'listening');
         // Keep an allowed intermediate origin while changing just the top ancestor.
-        await ctx.route(authorized, (r) => r.fulfill({ contentType: 'text/html', body: '<body>test frame</body>' }));
+
         const page = await ctx.newPage();
         page.setDefaultTimeout(6000);
         async function insert(parent, src) {
@@ -184,7 +210,7 @@ async function verifyFrames(browser, entry) {
         async function rejected(top, src, nested = false) {
             await page.goto(top);
             if (nested) await insert(page, authorized);
-            const parent = nested ? page.frames().find((f) => f.url() === authorized) : page.mainFrame();
+            const parent = nested ? page.frames().find((f) => f.url() === authorized + '/') : page.mainFrame();
             assert.ok(parent);
             const denial = page.waitForEvent('console', {
                 predicate: (m) => m.type() === 'error' && /frame-ancestors/.test(m.text()),
@@ -208,6 +234,7 @@ async function verifyFrames(browser, entry) {
         assert.equal(await error.getByRole('link').count(), 0);
     } finally {
         await ctx.close();
+        if (local.listening) await local[Symbol.asyncDispose]();
         if (sandbox.listening) await sandbox[Symbol.asyncDispose]();
     }
 }

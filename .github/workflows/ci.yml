@@ -67,7 +67,11 @@ jobs:
             - name: Test the original CLI against all database targets
               run: |
                   cargo install --locked --root "$RUNNER_TEMP/pear" --version '=2.2.0' pear-admin-laravel
-                  PEAR_ADMIN_CLI="$RUNNER_TEMP/pear/bin/pear-admin-laravel" node --test tests/compat/cli.test.mjs
+                  npm ci
+                  npm run build
+                  npm exec -- playwright-core install --with-deps chromium
+                  export PEAR_ADMIN_CLI="$RUNNER_TEMP/pear/bin/pear-admin-laravel"
+                  node --test --test-concurrency=1 tests/compat/cli.test.mjs tests/compat/public-market.test.mjs
 
     frontend:
         name: Frontend
