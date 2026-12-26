@@ -14,6 +14,8 @@ target/release/pear-admin-marketplace queue:work database --sleep=1
 target/release/pear-admin-marketplace schedule:run
 ```
 
+更新前端时，将同一次构建的 `public/build/manifest.json` 和静态文件一起切换并重启 Web 进程。运行中的进程会保留旧清单。滚动更新时保留上一版静态文件，等旧进程退出后再清理。验证首页和登录页引用的脚本与样式均可下载。
+
 采用真实邮件传输前先正确设置 `APP_URL`、邮件发件人和 SMTP 连接，确认收件人能访问签名链接。保护本地日志邮箱。公开环境应关闭调试，开启 HTTPS、会话加密与安全 Cookie。仅反代上传修订的 POST 请求时允许 65 MiB 的 multipart 请求，单次一个文件，最大 64 MiB。其他请求保持原有限制。目录、包及受限页面禁止代理缓存。保留 `Content-Security-Policy` 和 `X-Frame-Options` 原始语义，避免代理给可嵌入入口追加同源限制。
 
 ## 账号与职责
