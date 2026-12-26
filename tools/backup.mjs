@@ -39,6 +39,30 @@ function fileDigest(path) {
     }
 }
 
+// Resolve the longest existing prefix so a not-yet-created public disk and aliases receive the same protection.
+function prospective(path) {
+    if (lstatSync(path, { throwIfNoEntry: false })) return realpathSync(path);
+    return join(prospective(dirname(path)), basename(path));
+}
+
+function checkPrivate(...paths) {
+    const publicRoots = [project, process.cwd()]
+        .flatMap((root) => [join(root, 'public'), join(root, 'storage/app/public')])
+        .flatMap((p) => [p, prospective(p)])
+        .map((p) => p.toLowerCase() + sep);
+    for (const path of paths) {
+        if (!path) continue;
+        requireThat(isAbsolute(path), '请使用绝对路径。');
+        const versions = [resolve(path), prospective(resolve(path))];
+        requireThat(
+            versions.every((candidate) =>
+                publicRoots.every((root) => !(candidate.toLowerCase() + sep).startsWith(root)),
+            ),
+            '备份、私有卷和禁用记录不可使用公开目录或其别名。',
+        );
+    }
+}
+
 function folder(path) {
     requireThat(
         path && isAbsolute(path) && lstatSync(path).isDirectory(),
@@ -146,7 +170,16 @@ function run(file, args, env, label, cwd = process.cwd()) {
 function app(args, env = process.env) {
     const file = env.MARKET_BINARY;
     requireThat(file && isAbsolute(file), '请指定 MARKET_BINARY 的绝对路径。');
-    return JSON.parse(run(file, ['marketplace:recovery', ...args], env, '快照和禁用核验'));
+    const database = env.DATABASE_URL;
+    requireThat(database && !database.includes(','), '须明确指定单个 PostgreSQL 连接，连接串内的逗号请转义。');
+    const single = {
+        ...env,
+        DB_CONNECTION: 'postgres',
+        DB_WRITE_URL: database,
+        DB_READ_URL: database,
+        DB_READ_HOSTS: database,
+    };
+    return JSON.parse(run(file, ['marketplace:recovery', ...args], single, '快照和禁用核验'));
 }
 
 function postgres(action) {
@@ -293,6 +326,7 @@ function exportSite(output, ledger) {
 
 // The fallback can run without PostgreSQL. Keep its evidence and the live disable volume outside the HTTP root.
 export async function fallback(input, digest, ledger, parents) {
+    checkPrivate(input, ledger);
     const root = folder(input);
     const site = folder(join(root, 'site'));
     const source = folder(ledger);
@@ -338,6 +372,7 @@ async function main() {
         positionals.length === 1 && ['save', 'journal', 'restore', 'export', 'serve'].includes(mode),
         '请选择 save、journal、restore、export 或 serve。',
     );
+    checkPrivate(process.env.MARKET_STORAGE, process.env.MARKET_DISABLE_DIR, opts.output, opts.input, opts.journal);
     const ledger = folder(process.env.MARKET_DISABLE_DIR);
     if (mode === 'serve') {
         const handler = await fallback(opts.input, opts.digest, ledger, opts.parent ?? []);
