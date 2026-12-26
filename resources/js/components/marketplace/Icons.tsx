@@ -25,6 +25,9 @@ export function Pear() {
 }
 
 const lines = {
+    copy: 'M9 6V3h12v13h-3M3 8h12v13H3Z',
+    book: 'M12 6Q7 3 2 4v15q5-1 10 2 5-3 10-2V4Q17 3 12 6v15',
+    plug: 'm15 2-4 4m11 3-4 4M8 5l11 11M10 7l-4 4a5 5 0 0 0 7 7l4-4M3 21l4-4',
     search: 'M16 16l5 5M18 10.5a7.5 7.5 0 1 0-15 0 7.5 7.5 0 0 0 15 0Z',
     database: 'M4 6v12c0 4 16 4 16 0V6M4 6c0-4 16-4 16 0S4 10 4 6Zm0 6c0 4 16 4 16 0',
     down: 'm6 9 6 6 6-6',

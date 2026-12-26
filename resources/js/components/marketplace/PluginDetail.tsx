@@ -7,6 +7,7 @@ import {
     type Package,
     type Plugin,
 } from '@/marketplace/catalog';
+import { Installation } from './Installation';
 import { Icon, PluginIcon } from './Icons';
 
 export type DriverProps = { db: Filters['db']; onChange: (value: Filters['db']) => void };
@@ -151,6 +152,7 @@ export function PluginDetail({ plugin, plugins, db, onChange }: DetailProps) {
                         ))}
                     </ol>
                 )}
+                {download && <Installation item={download} />}
             </div>
         </div>
     );

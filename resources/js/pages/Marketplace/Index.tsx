@@ -15,6 +15,7 @@ import {
 } from '@/marketplace/catalog';
 
 import { Download, DriverSelect, PluginDetail } from '@/components/marketplace/PluginDetail';
+import { Guide, Connect } from '@/components/marketplace/Guides';
 import { Pear, PluginIcon, Icon } from '@/components/marketplace/Icons';
 
 type MarketProps = { catalogUrl: string };
@@ -171,16 +172,30 @@ export default function Index({ catalogUrl }: MarketProps) {
                         <Pear />
                         Pear Admin
                     </a>
+                    <nav aria-label="市场导航">
+                        <a href="#guide" aria-current={hash === '#guide' ? 'page' : undefined}>
+                            <Icon name="book" />
+                            安装指南
+                        </a>
+                        <a href="#connect" aria-current={hash === '#connect' ? 'page' : undefined}>
+                            <Icon name="plug" />
+                            接入后台
+                        </a>
+                    </nav>
                 </div>
             </header>
             <main className="market-width">
-                {id !== undefined && catalog ? (
+                {(id !== undefined || hash === '#guide' || hash === '#connect') && catalog ? (
                     <>
                         <a className="back" href="#market">
                             <Icon name="right" />
                             返回市场
                         </a>
-                        {selected ? (
+                        {hash === '#guide' ? (
+                            <Guide plugins={plugins} db={db} onChange={(value) => update({ db: value })} />
+                        ) : hash === '#connect' ? (
+                            <Connect connector={catalog.connector} />
+                        ) : selected ? (
                             <PluginDetail
                                 plugin={selected}
                                 plugins={plugins}
