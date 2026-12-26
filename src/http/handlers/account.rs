@@ -9,15 +9,11 @@ use laravel::{
     validation::invalid,
 };
 
+use super::developer::home;
 use crate::models::User;
 
 fn account(mode: &'static str, email: Option<String>) -> Page {
     inertia::render("Developer/Account", props! { mode, email })
-}
-
-#[laravel::auth::page(home)]
-pub async fn home(Authenticated(user): Authenticated<User>) -> Page {
-    account("verified", Some(user.email))
 }
 
 pub mod registrations {

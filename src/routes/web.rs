@@ -5,7 +5,10 @@ use laravel::{
 };
 
 use crate::http::{
-    handlers::account::{home, registrations, sessions, verification},
+    handlers::{
+        account::{registrations, sessions, verification},
+        developer,
+    },
     middleware::private_pages,
 };
 
@@ -30,7 +33,11 @@ pub fn routes(route: &mut Router) {
                 .get("/verify-email/{id}/{hash}", verification::verify)
                 .middleware(Throttle::per_minute(6).bucket("verification-verify"));
             route.middleware(RequireVerifiedEmail).group(|route| {
-                route.get("/developer", home);
+                route.get("/developer", developer::home);
+                route.get("/developer/plugins", developer::index);
+                route.post("/developer/plugins", developer::store);
+                route.get("/developer/plugins/{plugin}", developer::show);
+                route.patch("/developer/plugins/{plugin}", developer::update);
             });
         });
     });

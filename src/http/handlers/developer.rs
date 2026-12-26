@@ -1,0 +1,151 @@
+use std::collections::BTreeSet;
+
+use laravel::{
+    db,
+    inertia::{self, Page, props},
+    model::{create, update},
+    prelude::*,
+    validation::{InvalidInput, invalid},
+};
+use serde_json::json;
+
+use crate::{
+    models::{Plugin, PluginPolicy, User},
+    release,
+};
+
+#[laravel::auth::page(home)]
+pub async fn home(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
+    workspace(user, None).await
+}
+
+pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
+    workspace(user, None).await
+}
+
+pub async fn show(Authenticated(user): Authenticated<User>, Params(id): Params<u64>) -> laravel::Result<Page> {
+    let plugin = Plugin::owned_by(&user, id).await?;
+    user.authorize(PluginPolicy::view, &plugin).await?;
+    workspace(user, Some(plugin)).await
+}
+
+#[derive(serde::Serialize, db::FromRow)]
+struct PluginSummary {
+    id: u64,
+    plugin_key: String,
+    name: String,
+    category: String,
+}
+
+async fn workspace(user: User, plugin: Option<Plugin>) -> laravel::Result<Page> {
+    let owner = user.id;
+    let plugins = db::query!("SELECT id,plugin_key,name,category FROM plugins WHERE owner_id={owner} ORDER BY id DESC")
+        .select_as::<PluginSummary>()
+        .await?;
+    let user = json!({"id":user.id,"name":user.name,"email":user.email,"role":user.role});
+    Ok(inertia::render("Developer/Workspace", props! {user, plugins, plugin}))
+}
+
+#[laravel::input]
+#[validate(authenticated)]
+pub struct Profile {
+    plugin_key: Option<String>,
+    #[validate(required, max_length(255))]
+    name: String,
+    #[validate(required, one_of(["business","extension","example"]))]
+    category: String,
+    #[validate(required, max_length(10000))]
+    description: String,
+    #[serde(default)]
+    #[validate(max_items(256))]
+    required: Vec<String>,
+    #[serde(default)]
+    #[validate(max_items(256))]
+    optional: Vec<String>,
+    #[serde(default)]
+    default_enabled: bool,
+}
+
+pub async fn store(Authenticated(user): Authenticated<User>, Valid(form): Valid<Profile>) -> laravel::Result<Redirect> {
+    let key = form.plugin_key.as_deref().unwrap_or_default();
+    if release::validate_id(key).is_err() {
+        invalid!(plugin_key => "插件 ID 须以英文字母开头，限 64 位英文字母、数字、短横线和下划线。");
+    }
+    let module = release::module_name(key);
+    if module == "marketplace" || release::BUILTINS.iter().any(|id| release::module_name(id) == module) {
+        invalid!(plugin_key => "此 ID 为官方插件保留，请更换。");
+    }
+    form.validate_metadata(key)?;
+    if Plugin::query().filter(Plugin::module_name.eq(&module)).exists().await? {
+        invalid!(plugin_key => "此 ID 或对应的模块名已被使用。");
+    }
+    let plugin = match create!(Plugin {
+        owner_id: user.id,
+        plugin_key: key,
+        module_name: module,
+        name: form.name,
+        category: form.category,
+        description: form.description,
+        required: form.required,
+        optional: form.optional,
+        default_enabled: form.default_enabled,
+    })
+    .await
+    {
+        Ok(plugin) => plugin,
+        Err(error) if db::is_unique_violation(&error) => invalid!(plugin_key => "此 ID 或对应的模块名已被使用。"),
+        Err(error) => return Err(error),
+    };
+    Ok(redirect!(show, &plugin).with("status", "插件资料已创建。"))
+}
+
+pub async fn update(
+    Authenticated(user): Authenticated<User>,
+    Params(id): Params<u64>,
+    request: Request,
+) -> laravel::Result<Redirect> {
+    let mut plugin = Plugin::owned_by(&user, id).await?;
+    user.authorize(PluginPolicy::update, &plugin).await?;
+    let form: Profile = request.validate().await?;
+    form.validate_metadata(&plugin.plugin_key)?;
+    update!(plugin {
+        name: form.name,
+        category: form.category,
+        description: form.description,
+        required: form.required,
+        optional: form.optional,
+        default_enabled: form.default_enabled,
+    })
+    .await?;
+    Ok(redirect!(show, &plugin).with("status", "插件资料已保存。"))
+}
+
+impl Profile {
+    fn validate_metadata(&self, key: &str) -> laravel::Result<()> {
+        let mut errors = InvalidInput::new();
+        if self
+            .name
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+        {
+            errors.add("name", "名称须为单行文本。");
+        }
+        let mut seen = BTreeSet::from([release::module_name(key)]);
+        for (field, ids) in [("required", &self.required), ("optional", &self.optional)] {
+            for id in ids {
+                if release::validate_id(id).is_err() {
+                    errors.add(field, "请输入有效的依赖插件 ID。");
+                    break;
+                }
+                if !seen.insert(release::module_name(id)) {
+                    errors.add(field, "依赖不能重复或指向插件自身。");
+                    break;
+                }
+            }
+        }
+        if !errors.is_empty() {
+            return Err(errors.into());
+        }
+        Ok(())
+    }
+}

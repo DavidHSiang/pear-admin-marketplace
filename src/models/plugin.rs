@@ -28,6 +28,15 @@ pub struct Plugin {
     pub owner: BelongsTo<User>,
 }
 
+impl Plugin {
+    pub async fn owned_by(user: &User, id: u64) -> laravel::Result<Self> {
+        Self::query()
+            .filter(Self::owner_id.eq(user.id) & Self::id.eq(id))
+            .first_or_fail()
+            .await
+    }
+}
+
 pub struct PluginPolicy;
 
 #[policy]
