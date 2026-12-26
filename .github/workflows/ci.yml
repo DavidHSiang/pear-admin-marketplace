@@ -52,8 +52,22 @@ jobs:
             - name: Lint
               run: cargo clippy --all-targets -- -D warnings
 
+            - name: Verify the original distribution
+              run: |
+                  archive=$(sh tools/fetch-baseline.sh)
+                  echo "PEAR_MARKET_ARCHIVE=$archive" >> "$GITHUB_ENV"
+
             - name: Test
-              run: cargo test
+              run: cargo test --locked
+
+            - uses: actions/setup-node@v7
+              with:
+                  node-version: 24
+
+            - name: Test the original CLI against all database targets
+              run: |
+                  cargo install --locked --root "$RUNNER_TEMP/pear" --version '=2.2.0' pear-admin-laravel
+                  PEAR_ADMIN_CLI="$RUNNER_TEMP/pear/bin/pear-admin-laravel" node --test tests/compat/cli.test.mjs
 
     frontend:
         name: Frontend
