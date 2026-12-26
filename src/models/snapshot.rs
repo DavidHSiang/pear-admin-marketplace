@@ -410,9 +410,16 @@ pub(crate) fn store_blob(sha256: &str, bytes: &[u8]) -> laravel::Result<()> {
         return Err(Error::msg("存储目标不是普通文件"));
     }
     let mut saved = Vec::new();
-    File::open(path)?.take(bytes.len() as u64 + 1).read_to_end(&mut saved)?;
+    let stored = File::open(&path)?;
+    (&stored).take(bytes.len() as u64 + 1).read_to_end(&mut saved)?;
     if saved.len() != bytes.len() || release::sha256(&saved) != sha256 {
         return Err(Error::msg("私有包大小或 SHA-256 不符"));
+    }
+    // A competing writer or an interrupted attempt can leave a valid but unsynced link.
+    // Flush bottom-up so a retry covers directories left by create_dir_all as well.
+    stored.sync_all()?;
+    for directory in canonical.ancestors() {
+        File::open(directory)?.sync_all()?;
     }
     Ok(())
 }
