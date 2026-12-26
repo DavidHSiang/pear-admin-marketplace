@@ -58,6 +58,13 @@ async fn explicit_preview_and_activation_bind_the_generation_catalog_and_actor(
     let (first, second) = two_snapshots().await?;
     let target = first.to_string();
     let hash = release::CATALOG_SHA256;
+    let archive = std::env::var("PEAR_MARKET_ARCHIVE").unwrap();
+    app.command_args(["marketplace:import", &archive, "--activate"])
+        .await
+        .assert_failed()
+        .assert_error_output_contains("marketplace:rollback");
+    assert_eq!(snapshot::current().await?.unwrap().id, second);
+    app.assert_database_count("audit_events", 1).await;
     app.command_args([CMD, &target]).await.assert_exit_code(2);
     app.command_args([CMD, &target, "--activate"]).await.assert_exit_code(2);
     app.command_args([CMD, &target, "--dry-run"])

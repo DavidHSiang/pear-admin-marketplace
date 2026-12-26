@@ -252,11 +252,16 @@ async fn late_path_conflict_rolls_back_new_rows_and_keeps_the_old_pointer(_app: 
     let path = release.packages().keys().last().unwrap().as_str();
     let hash = "0".repeat(64);
     db::transaction(async |tx| app::models::withdrawal::initialize(tx).await).await?;
-    let catalog = "old";
-    let old_id = db::query!("INSERT INTO snapshots(catalog_sha256,catalog) VALUES ({hash},{catalog}) RETURNING id")
-        .scalar::<u64>()
-        .await?
-        .unwrap();
+    let catalog = std::str::from_utf8(release.catalog_bytes())?;
+    let archive_hash = release::ARCHIVE_SHA256;
+    let catalog_hash = release::CATALOG_SHA256;
+    let old_id = db::query!(
+        "INSERT INTO snapshots(archive_sha256,catalog_sha256,catalog)
+        VALUES ({archive_hash},{catalog_hash},{catalog}) RETURNING id"
+    )
+    .scalar::<u64>()
+    .await?
+    .unwrap();
     db::query!("INSERT INTO current_snapshot(id,snapshot_id) VALUES (1,{old_id})")
         .insert()
         .await?;

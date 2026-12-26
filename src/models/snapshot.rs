@@ -87,6 +87,11 @@ pub async fn activate(release: &VerifiedRelease) -> laravel::Result<u64> {
         let snapshot = db::query!(tx, "SELECT * FROM snapshots WHERE archive_sha256={archive_hash}")
             .select_one_as::<Snapshot>()
             .await?;
+        if previous.is_some() && previous != snapshot.as_ref().map(|entry| entry.id) {
+            return Err(Error::msg(
+                "当前已有其他快照，切回正式归档请使用 marketplace:rollback 并注明操作者和原因",
+            ));
+        }
         let id = if let Some(snapshot) = snapshot {
             if snapshot.catalog != catalog || snapshot.catalog_sha256 != catalog_hash {
                 return Err(Error::msg("已登记快照的目录与正式归档不一致"));
@@ -109,7 +114,7 @@ pub async fn activate(release: &VerifiedRelease) -> laravel::Result<u64> {
         if count != Some(release.packages().len() as i64) {
             return Err(Error::msg("快照包关联数量异常"));
         }
-        if previous != Some(id) {
+        if previous.is_none() {
             let generation = switch(tx, id).await?;
             review::record(
                 tx,

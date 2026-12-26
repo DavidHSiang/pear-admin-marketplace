@@ -7,7 +7,7 @@ use app::{
     },
     release,
 };
-use laravel::{db, http::client::Attachment, queue, testing::prelude::*};
+use laravel::{db, http::client::Attachment, queue, testing::MakesConsoleRequests, testing::prelude::*};
 use serde_json::json;
 use std::io::{Cursor, Write};
 use zip::{ZipWriter, write::SimpleFileOptions};
@@ -398,7 +398,21 @@ async fn concurrent_previews_and_a_return_to_the_same_snapshot_cannot_overwrite_
     };
     app.assert_database_count("snapshots", 2).await;
     app.assert_database_count("package_identities", 32).await;
-    assert_eq!(baseline().await?, original);
+    app.command_args([
+        "marketplace:rollback",
+        &original.to_string(),
+        "--activate",
+        "--generation",
+        "2",
+        "--catalog-sha256",
+        release::CATALOG_SHA256,
+        "--actor",
+        "管理员",
+        "--reason",
+        "回切正式目录",
+    ])
+    .await
+    .assert_successful();
     app.post(stale_url)
         .acting_as(&first)
         .json(stale_form)
