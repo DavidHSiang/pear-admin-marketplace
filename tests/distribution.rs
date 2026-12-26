@@ -130,3 +130,68 @@ async fn inactive_missing_and_unregistered_files_cannot_be_downloaded(app: Appli
     app.get(CATALOG).await.assert_ok();
     Ok(())
 }
+
+#[laravel::test(app=isolated_storage)]
+async fn statistics_only_count_verified_gets_and_scope_by_owner(app: Application) -> laravel::Result<()> {
+    use app::models::User;
+    let archive = release::verify(original()).unwrap();
+    snapshot::activate(&archive).await?;
+    let author = User::factory().create().await?;
+    let operator = User::factory().create().await?;
+    let id = operator.id;
+    db::query!("UPDATE users SET role='operator' WHERE id={id}")
+        .update()
+        .await?;
+    let operator = User::find_or_fail(id).await?;
+    let path = "/marketplace/packages/sqlite/dict-2.0.0-sqlite.zip";
+    app.get("/statistics").await.assert_redirect_to("/login");
+    app.get("/statistics")
+        .acting_as(&operator)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("total", 0);
+    app.get(CONNECTOR).await.assert_ok();
+    app.request(Method::HEAD, path).await.assert_ok();
+    app.get(path).await.assert_ok();
+    app.get(path).await.assert_ok();
+    app.get(CATALOG).await.assert_ok();
+    app.get("/marketplace/packages/sqlite/missing.zip")
+        .await
+        .assert_not_found();
+    let package = snapshot::package(path.trim_start_matches("/marketplace/"))
+        .await?
+        .unwrap();
+    let file = snapshot::blob_path(&package.sha256)?;
+    fs::write(file, b"corrupt")?;
+    app.get(path).await.assert_status(503);
+    app.get("/statistics")
+        .acting_as(&operator)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Statistics")
+        .equals("total", 3)
+        .has_count("rows", 2);
+    for (filters, expected) in [
+        ("driver=connector", 1),
+        ("plugin=dict&driver=sqlite&version=2.0.0", 2),
+        ("driver=mysql", 0),
+        ("version=5.0.0", 0),
+        ("from=2020-01-01&to=2020-01-01", 0),
+    ] {
+        app.get(format!("/statistics?{filters}"))
+            .acting_as(&operator)
+            .await
+            .assert_ok()
+            .assert_inertia()
+            .equals("total", expected);
+    }
+    app.get("/statistics?plugin=dict&role=operator")
+        .acting_as(&author)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("total", 0);
+    Ok(())
+}
