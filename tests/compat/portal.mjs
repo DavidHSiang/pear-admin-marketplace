@@ -62,7 +62,15 @@ export function withPortal(check, options = {}) {
         async (market) => {
             const browser = await chromium.launch();
             const mails = [];
-            const stop = await worker(market, mails);
+            let stop = await worker(market, mails);
+            const stopWorker = async () => {
+                await stop?.();
+                stop = undefined;
+            };
+            const startWorker = async () => {
+                assert.ok(!stop);
+                stop = await worker(market, mails);
+            };
             try {
                 const pageFor = async (width = 1440) => {
                     const page = await browser.newPage({
@@ -73,10 +81,10 @@ export function withPortal(check, options = {}) {
                     page.setDefaultTimeout(10000);
                     return page;
                 };
-                return await check({ ...market, browser, mails, pageFor });
+                return await check({ ...market, browser, mails, pageFor, startWorker, stopWorker });
             } finally {
                 await browser.close();
-                await stop();
+                await stopWorker();
             }
         },
         {
