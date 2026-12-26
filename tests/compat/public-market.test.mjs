@@ -168,3 +168,54 @@ marketTest('filters-invalid', async ({ page }) => {
         assert.equal(await page.locator('a[download]').count(), 0);
     }
 });
+
+async function screenshot(page, name) {
+    if (process.env.PEAR_MARKET_SCREENSHOTS) {
+        await page.screenshot({ path: process.env.PEAR_MARKET_SCREENSHOTS + '/' + name + '.png' });
+    }
+}
+
+const widths = [1280, 390, 320, 768, 1024];
+async function viewport(page, width) {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 820 });
+}
+
+async function noOverflow(page) {
+    assert.ok(
+        await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+        '页面宽度超出 ' + page.viewportSize().width,
+    );
+}
+
+marketTest('home', async ({ page, origin, titles, search }) => {
+    const foreign = [];
+    page.on('request', (request) => {
+        if (new URL(request.url()).origin !== origin) foreign.push(request.url());
+    });
+    for (const route of ['/', entry]) {
+        for (const width of widths) {
+            await viewport(page, width);
+            const response = await page.goto(route);
+            assert.equal(response.status(), 200);
+            assert.equal(await response.headerValue('set-cookie'), null);
+            await page.getByText('数据字典', { exact: true }).waitFor();
+            assert.deepEqual(
+                await titles(),
+                catalog.plugins.map((item) => item.name),
+            );
+            assert.equal(await page.locator('html').getAttribute('lang'), 'zh-CN');
+            assert.equal(await search.isVisible(), true);
+            await noOverflow(page);
+            const card = await page.locator('article').first().boundingBox();
+            assert.ok(card.y + card.height <= page.viewportSize().height);
+            assert.equal(
+                await page
+                    .locator('article')
+                    .evaluateAll((elements) => elements.filter((el) => el.offsetTop === elements[0].offsetTop).length),
+                width >= 1120 ? 3 : width >= 720 ? 2 : 1,
+            );
+            if (route === '/') await screenshot(page, 'home-' + width);
+        }
+    }
+    assert.deepEqual(foreign, []);
+});
