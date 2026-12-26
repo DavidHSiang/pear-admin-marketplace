@@ -27,6 +27,7 @@ async fn anonymous_market_leads_to_the_archived_sqlite_zip(app: Application) -> 
         .get(PAGE)
         .header("cookie", "other=private")
         .header("x-inertia", "true")
+        .header("x-inertia-version", &html.assert_inertia().page().version)
         .await;
     for response in [&html, &inertia] {
         response
