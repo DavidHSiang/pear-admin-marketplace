@@ -109,6 +109,14 @@ async fn inactive_missing_and_unregistered_files_cannot_be_downloaded(app: Appli
         app.get(path).await.assert_not_found();
     }
     let blob = snapshot::blob_path(&package.sha256)?;
+    let mut damaged = fs::read(&blob)?;
+    damaged[0] ^= 1;
+    fs::write(&blob, &damaged)?;
+    for method in [Method::GET, Method::HEAD] {
+        let response = app.request(method, CONNECTOR).await;
+        response.assert_status(503).assert_header("cache-control", "no-store");
+        assert_ne!(response.bytes(), damaged.as_slice());
+    }
     fs::write(&blob, b"short")?;
     app.get(CONNECTOR)
         .await
