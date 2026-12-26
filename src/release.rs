@@ -104,7 +104,17 @@ pub fn verify(file: impl AsRef<Path>) -> Result<VerifiedRelease, String> {
         }
     }
     let data = read_package(&mut archive, &connector.download)?;
-    let actual = inspect_package(&data, true).map_err(|e| format!("connector {} {e}", connector.download.file))?;
+    verify_connector(connector, &data)?;
+    packages.insert(connector.download.file.clone(), data);
+    Ok(VerifiedRelease {
+        catalog,
+        catalog_bytes,
+        packages,
+    })
+}
+
+pub(crate) fn verify_connector(connector: &Connector, data: &[u8]) -> Result<(), String> {
+    let actual = inspect_package(data, true).map_err(|e| format!("connector {} {e}", connector.download.file))?;
     if actual.id != connector.id
         || actual.name != connector.name
         || actual.version != connector.version
@@ -118,12 +128,7 @@ pub fn verify(file: impl AsRef<Path>) -> Result<VerifiedRelease, String> {
             connector.download.file
         ));
     }
-    packages.insert(connector.download.file.clone(), data);
-    Ok(VerifiedRelease {
-        catalog,
-        catalog_bytes,
-        packages,
-    })
+    Ok(())
 }
 
 fn official_layout(catalog: &Catalog) -> Result<&Connector, String> {
@@ -435,7 +440,7 @@ fn inspect_package(bytes: &[u8], connector: bool) -> Result<Plugin, String> {
     Ok(plugin)
 }
 
-fn compare_manifest(expected: &Plugin, actual: &Plugin) -> Result<(), String> {
+pub(crate) fn compare_manifest(expected: &Plugin, actual: &Plugin) -> Result<(), String> {
     for (field, matches) in [
         ("id", expected.id == actual.id),
         ("name", expected.name == actual.name),

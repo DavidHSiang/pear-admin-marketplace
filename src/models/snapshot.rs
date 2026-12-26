@@ -184,6 +184,93 @@ fn identities(catalog: &release::Catalog) -> impl Iterator<Item = Identity<'_>> 
     }))
 }
 
+#[derive(db::FromRow)]
+struct Registration {
+    path: String,
+    sha256: String,
+    size: i64,
+    plugin_key: String,
+    version: String,
+    driver: String,
+}
+
+pub async fn verify_snapshot(tx: &mut db::Transaction<'_>, snapshot: &Snapshot) -> laravel::Result<release::Catalog> {
+    let bytes = snapshot.catalog.as_bytes();
+    if release::sha256(bytes) != snapshot.catalog_sha256
+        || snapshot.archive_sha256.as_ref().is_some_and(|archive| {
+            archive != release::ARCHIVE_SHA256 || snapshot.catalog_sha256 != release::CATALOG_SHA256
+        })
+    {
+        return Err(Error::msg("快照目录摘要或正式归档不符"));
+    }
+    let catalog = release::validate_catalog(bytes).map_err(Error::msg)?;
+    let id = snapshot.id;
+    let registered = db::query!(
+        tx,
+        "SELECT p.path,p.sha256,p.size,i.plugin_key,i.version,i.driver
+        FROM snapshot_packages sp JOIN packages p ON p.id=sp.package_id
+        LEFT JOIN package_identities i ON i.package_id=p.id
+        WHERE sp.snapshot_id={id}"
+    )
+    .select_as::<Registration>()
+    .await?;
+    let mut entries: std::collections::BTreeMap<_, _> = registered.into_iter().map(|r| (r.path.clone(), r)).collect();
+    for Identity {
+        plugin_key,
+        version,
+        driver,
+        file,
+    } in identities(&catalog)
+    {
+        let valid = entries.remove(&file.file).is_some_and(|r| {
+            r.plugin_key == plugin_key
+                && r.version == version
+                && r.driver == driver
+                && r.size == file.size as i64
+                && r.sha256 == file.sha256.to_ascii_lowercase()
+        });
+        if !valid {
+            return Err(Error::msg(format!("{} 的快照包登记或身份不匹配", file.file)));
+        }
+    }
+    if !entries.is_empty() {
+        return Err(Error::msg("快照中存在目录外的包登记"));
+    }
+    laravel::task::spawn_blocking(move || -> laravel::Result<release::Catalog> {
+        for plugin in &catalog.plugins {
+            for file in plugin.downloads.values() {
+                let bytes = verified_bytes(file)?;
+                release::inspect_plugin(&bytes)
+                    .and_then(|actual| release::compare_manifest(plugin, &actual))
+                    .map_err(Error::msg)?;
+            }
+        }
+        if let Some(connector) = &catalog.connector {
+            let bytes = verified_bytes(&connector.download)?;
+            release::verify_connector(connector, &bytes).map_err(Error::msg)?;
+        }
+        Ok(catalog)
+    })
+    .await?
+}
+
+fn verified_bytes(file: &release::Download) -> laravel::Result<Vec<u8>> {
+    let hash = file.sha256.to_ascii_lowercase();
+    let path = blob_path(&hash)?;
+    if !path
+        .symlink_metadata()
+        .is_ok_and(|meta| meta.is_file() && meta.len() == file.size as u64)
+    {
+        return Err(Error::msg(format!("{} 缺失或大小不符", file.file)));
+    }
+    let mut bytes = Vec::with_capacity(file.size);
+    File::open(path)?.take(file.size as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() != file.size || release::sha256(&bytes) != hash {
+        return Err(Error::msg(format!("{} 摘要不符", file.file)));
+    }
+    Ok(bytes)
+}
+
 pub async fn ensure_enabled(tx: &mut db::Transaction<'_>, catalog: &release::Catalog) -> laravel::Result<()> {
     super::withdrawal::verify(tx).await?;
     let files = db::Json(identities(catalog).map(|identity| identity.file).collect::<Vec<_>>());
