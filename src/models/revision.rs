@@ -239,6 +239,9 @@ async fn locked_head(
     version_id: u64,
     revision_id: u64,
 ) -> laravel::Result<(Plugin, PluginRevision)> {
+    if version_id > i64::MAX as u64 || revision_id > i64::MAX as u64 {
+        return Err(laravel::abort(404));
+    }
     let version =
         db::query!("SELECT * FROM plugin_versions WHERE id={version_id} AND plugin_id={plugin_id} FOR UPDATE")
             .select_one_as::<PluginVersion>()
@@ -266,7 +269,7 @@ pub(crate) async fn submit(user: &User, plugin_id: u64, version_id: u64, revisio
         if revision.state == "submitted" {
             return Ok(());
         }
-        if revision.state != "ready" || revision.validation_snapshot_id.is_none() {
+        if revision.state != "ready" || revision.validation_snapshot_id.is_none() || snapshot::current().await?.is_none() {
             invalid!(revision_id => "仅当前已通过校验的修订可以提交审核。");
         }
         let files = variants(revision_id).await?;
@@ -350,6 +353,9 @@ pub(crate) async fn retry(
 
 pub(crate) async fn ensure_editable(user: &User, plugin_id: u64, version_id: u64) -> laravel::Result<PluginVersion> {
     owned_plugin(user, plugin_id).await?;
+    if version_id > i64::MAX as u64 {
+        return Err(laravel::abort(404));
+    }
     PluginVersion::query()
         .filter(PluginVersion::id.eq(version_id) & PluginVersion::plugin_id.eq(plugin_id))
         .first_or_fail()

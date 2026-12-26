@@ -24,6 +24,10 @@ fn isolated_storage() -> Application {
 #[laravel::test(app = isolated_storage)]
 async fn authors_can_only_read_and_update_their_own_plugin_profiles(app: Application) -> laravel::Result<()> {
     let alice = User::factory().create().await?;
+    app.get(format!("{PLUGINS}/{}", u64::MAX))
+        .acting_as(&alice)
+        .await
+        .assert_not_found();
     let bob = User::factory().create().await?;
     let unverified = User::factory().unverified().create().await?;
     app.get(PLUGINS).await.assert_redirect_to("/login");
@@ -142,6 +146,7 @@ async fn plugin_conflicts_and_bad_dependencies_return_field_errors(app: Applicat
         ("name", json!("new\nline")),
         ("category", json!("oops")),
         ("description", json!("")),
+        ("description", json!("bad\0text")),
         ("required", json!(["orchard"])),
         ("optional", json!(["log"])),
         ("required", json!(["dict", "dict"])),

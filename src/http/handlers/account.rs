@@ -40,6 +40,9 @@ pub mod registrations {
         verification: EmailVerification<User>,
         Valid(form): Valid<Registration>,
     ) -> laravel::Result<Redirect> {
+        if form.name.chars().any(char::is_control) {
+            invalid!(name => "姓名须为单行文本。");
+        }
         let user = match create!(User {
             name: &form.name,
             email: &form.email,

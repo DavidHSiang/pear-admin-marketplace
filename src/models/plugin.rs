@@ -30,6 +30,9 @@ pub struct Plugin {
 
 impl Plugin {
     pub async fn owned_by(user: &User, id: u64) -> laravel::Result<Self> {
+        if id > i64::MAX as u64 {
+            return Err(laravel::abort(404));
+        }
         Self::query()
             .filter(Self::owner_id.eq(user.id) & Self::id.eq(id))
             .first_or_fail()

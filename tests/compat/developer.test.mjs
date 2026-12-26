@@ -116,6 +116,7 @@ test('developer-worker', { timeout: 240000 }, async () => {
         await market.stopWorker();
         const update = { revision_id: String(rev.id), keep: 'sqlite', changelog: '追加说明' };
         const race = await Promise.all([postForm(page, base, update), postForm(page, base, update)]);
+        assert.ok(race.every((r) => [302, 303, 422].includes(r.status())));
         assert.equal(race.filter((r) => [302, 303].includes(r.status())).length, 1);
         assert.equal(sql(market, 'select count(*) from plugin_revisions'), '3');
         const current = revision(market);
@@ -135,7 +136,7 @@ test('developer-worker', { timeout: 240000 }, async () => {
         const submit = base + '/' + current.id + '/submissions';
         const submissions = await Promise.all([postForm(page, submit, {}), postForm(page, submit, {})]);
         assert.ok(
-            submissions.some((r) => [302, 303].includes(r.status())),
+            submissions.every((r) => [302, 303].includes(r.status())),
             '提交响应 ' + submissions.map((r) => r.status()),
         );
         assert.equal(revision(market).state, 'submitted');
@@ -165,7 +166,7 @@ test('developer-form-limits', { timeout: 300000 }, async () => {
     });
 });
 
-test('developer-upload-proxy', { timeout: 300000 }, async () => {
+test('developer-submit via upload proxy', { timeout: 300000 }, async () => {
     await withPortal(async (market) => {
         const page = await market.pageFor(360);
         await page.goto('/');
@@ -216,6 +217,28 @@ test('developer-upload-proxy', { timeout: 300000 }, async () => {
             assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
             await button(page, '提交审核').press('Enter');
             await state(market, 'submitted');
+            const previous = revision(market);
+            sql(
+                market,
+                "update plugin_revisions set state='returned',return_reason='请补充安装说明' where state='submitted'",
+            );
+            await page.reload();
+            await page.getByText('请补充安装说明', { exact: true }).first().waitFor();
+            await label(page, '更新说明').fill('补充安装说明');
+            await button(page, '新建修订').click();
+            await state(market, 'ready');
+            await page.reload();
+            await button(page, '提交审核').click();
+            await state(market, 'submitted');
+            assert.equal(revision(market).parent_revision_id, previous.id);
+            assert.equal(
+                sql(
+                    market,
+                    "select count(*) from plugin_revisions where state='returned' and return_reason='请补充安装说明'",
+                ),
+                '1',
+            );
+            assert.equal(sql(market, 'select count(*) from submission_events'), '2');
         } finally {
             await server[Symbol.asyncDispose]();
         }

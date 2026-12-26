@@ -137,6 +137,9 @@ impl Profile {
         {
             errors.add("name", "名称须为单行文本。");
         }
+        if self.description.contains('\0') {
+            errors.add("description", "插件介绍包含无效字符。");
+        }
         let mut seen = BTreeSet::from([release::module_name(key)]);
         for (field, ids) in [("required", &self.required), ("optional", &self.optional)] {
             for id in ids {
