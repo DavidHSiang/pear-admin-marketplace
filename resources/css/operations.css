@@ -1,0 +1,92 @@
+.market.developer {
+    .operations-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 24px;
+        align-items: start;
+        .hint {
+            min-height: 42px;
+        }
+        .field select {
+            text-overflow: ellipsis;
+        }
+    }
+    .operation-confirm {
+        h3 {
+            margin-block: 16px 8px;
+            font-weight: 600;
+        }
+        ul {
+            list-style: disc;
+            padding-left: 20px;
+        }
+        li {
+            margin-block: 8px;
+            white-space: pre-wrap;
+        }
+        .long-copy {
+            color: var(--caution);
+        }
+    }
+    .audit-search {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr)) auto;
+        gap: 16px;
+        align-items: start;
+        margin-bottom: 24px;
+        .actions {
+            padding-top: 29px;
+        }
+    }
+    .audit-records {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        li {
+            display: grid;
+            grid-template-columns: 220px minmax(0, 1fr);
+            align-items: start;
+            gap: 16px;
+            border-top: 1px solid var(--line);
+            padding-block: 16px;
+            font-size: 14px;
+        }
+        li:last-child {
+            padding-bottom: 0;
+        }
+        time {
+            display: block;
+            color: var(--quiet);
+            margin-top: 4px;
+        }
+        .long-copy {
+            margin-top: 4px;
+        }
+    }
+    @media (width < 1024px) {
+        .audit-search {
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+        .audit-search .actions {
+            grid-column: 1/-1;
+            padding: 0;
+        }
+    }
+    @media (width < 800px) {
+        .operations-grid {
+            grid-template-columns: minmax(0, 1fr);
+            gap: 16px;
+        }
+        .operations-grid .hint {
+            min-height: 0;
+        }
+        .audit-records li {
+            grid-template-columns: minmax(0, 1fr);
+            gap: 8px;
+        }
+    }
+    @media (width < 480px) {
+        .audit-search {
+            grid-template-columns: minmax(0, 1fr);
+        }
+    }
+}
