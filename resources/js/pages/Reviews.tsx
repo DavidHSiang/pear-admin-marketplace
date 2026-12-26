@@ -23,7 +23,7 @@ type ReviewItem = {
 type ReviewDetail = ReviewItem & {
     revision: Revision;
     current: Plugin | null;
-    preview: { generation: number; catalog_sha256: string | null; count: number; bytes: number; issues: string[] };
+    preview?: { generation: number; catalog_sha256: string | null; count: number; bytes: number; issues: string[] };
 };
 type ReviewsProps = { user: PortalUser; status: string | null; queue: ReviewItem[]; detail: ReviewDetail | null };
 
@@ -166,8 +166,15 @@ function Packages({ item }: { item: ReviewDetail }) {
 function Publication({ item }: { item: ReviewDetail }) {
     const [confirming, setConfirming] = useState(false);
     const { preview, revision } = item;
-    const digest = preview.catalog_sha256;
     const path = '/reviews/' + item.id;
+    if (!preview)
+        return (
+            <div className="preview">
+                <Notice>未读取到发布预览，请重新加载。</Notice>
+                <Link href={path}>重新预览</Link>
+            </div>
+        );
+    const digest = preview.catalog_sha256;
     function confirm() {
         setConfirming(true);
         requestAnimationFrame(() => document.getElementById('confirm-publication')?.focus());
