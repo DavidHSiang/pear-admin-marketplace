@@ -1,5 +1,5 @@
-import { categories, drivers, formatSize } from '@/marketplace/catalog';
-import { states, type Revision, type Variant } from '@/types/revision';
+import { categories, formatSize } from '@/marketplace/catalog';
+import { variants as drivers, states, type Revision, type Variant } from '@/types/revision';
 
 import { Icon } from '@/components/marketplace/Icons';
 import { ValidationReport } from './ValidationReport';
@@ -34,8 +34,32 @@ export function VariantSummary({ item }: { item: Variant }) {
     );
 }
 
+export function ThemePreview({ id, name }: { id: number; name: string }) {
+    return (
+        <img
+            className="theme-preview"
+            loading="lazy"
+            alt={name + ' 主题预览'}
+            src={'/developer/theme-previews/' + id}
+        />
+    );
+}
+
 export function RevisionMeta({ revision }: { revision: Revision }) {
     const { metadata } = revision;
+    if (metadata.kind === 'theme')
+        return (
+            <>
+                {revision.validation_report?.ok && <ThemePreview id={revision.id} name={metadata.name} />}
+                <details className="revision-meta">
+                    <summary>本次修订的主题资料</summary>
+                    <p>
+                        {metadata.name} · {metadata.id} · Theme API 1
+                    </p>
+                    <p className="long-copy">{metadata.description}</p>
+                </details>
+            </>
+        );
     return (
         <details className="revision-meta">
             <summary>本次修订的插件资料</summary>

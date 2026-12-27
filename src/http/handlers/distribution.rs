@@ -9,7 +9,7 @@ use std::{fs::File, io::Read};
 use tokio::sync::{Semaphore, SemaphorePermit};
 
 use crate::{
-    models::{User, access, snapshot, withdrawal},
+    models::{User, access, snapshot, themes, withdrawal},
     release::{DRIVERS, MAX_PACKAGE},
 };
 
@@ -39,17 +39,64 @@ pub async fn index(request: Request) -> laravel::Result<Response> {
         .with_header("cache-control", "no-store"))
 }
 
+pub async fn themes() -> laravel::Result<Response> {
+    let catalog = match themes::catalog(false).await {
+        Ok(themes) => serde_json::json!({"format":1,"themes":themes}).to_string(),
+        Err(error) => {
+            laravel::report(error);
+            return Ok(unavailable(StatusCode::SERVICE_UNAVAILABLE));
+        }
+    };
+    let size = catalog.len();
+    Ok(catalog
+        .with_header("content-type", "application/json; charset=utf-8")
+        .with_header("content-length", size.to_string())
+        .with_header("cache-control", "no-store"))
+}
+
+fn image(png: Vec<u8>) -> Response {
+    Bytes::from(png)
+        .with_header("content-type", "image/png")
+        .with_header("cache-control", "no-store")
+        .with_header("x-content-type-options", "nosniff")
+}
+
+pub async fn preview(Authenticated(user): Authenticated<User>, Params(id): Params<u64>) -> laravel::Result<Response> {
+    Ok(image(themes::draft_preview(&user, id).await?))
+}
+
+pub async fn theme(request: Request) -> laravel::Result<Response> {
+    let Some(path) = request.path().strip_prefix("/marketplace/") else {
+        return Ok(unavailable(StatusCode::NOT_FOUND));
+    };
+    if path.ends_with(".png") {
+        return Ok(match themes::published_preview(path).await? {
+            Some(png) => image(png),
+            None => unavailable(StatusCode::NOT_FOUND),
+        });
+    }
+    let Some(name) = path.strip_prefix("themes/").filter(|name| name.ends_with(".zip")) else {
+        return Ok(unavailable(StatusCode::NOT_FOUND));
+    };
+    serve(&request, path, name, true).await
+}
+
 pub async fn show(request: Request) -> laravel::Result<Response> {
     let Some((path, name)) = download_path(request.path()) else {
         return Ok(unavailable(StatusCode::NOT_FOUND));
     };
+    serve(&request, path, name, false).await
+}
+
+async fn serve(request: &Request, path: &str, name: &str, theme: bool) -> laravel::Result<Response> {
     let Some(package) = snapshot::package(path).await? else {
         return Ok(unavailable(StatusCode::NOT_FOUND));
     };
     let verified = verified_package(package.size, &package.sha256).await;
     let count = request.method() == Method::GET && verified.is_some();
     let allowed = laravel::db::transaction(async |tx| {
-        let enabled = withdrawal::download_allowed(tx, &package).await?;
+        let enabled = withdrawal::download_allowed(tx, &package).await?
+            && (!theme || themes::current_package(tx, package.id).await?);
         if enabled && count {
             crate::models::downloads::record(tx, package.id).await?;
         }
@@ -68,7 +115,7 @@ pub async fn show(request: Request) -> laravel::Result<Response> {
         return Ok(unavailable(StatusCode::SERVICE_UNAVAILABLE));
     };
     let size = package.size as usize;
-    Ok(attachment(&request, bytes, size, name))
+    Ok(attachment(request, bytes, size, name))
 }
 
 pub async fn restricted(
@@ -83,7 +130,11 @@ pub async fn restricted(
         return Ok(unavailable(StatusCode::SERVICE_UNAVAILABLE));
     };
     let name = format!("{}-{}.zip", file.plugin_key, file.sha256);
-    let path = format!("packages/{driver}/{name}");
+    let path = if driver == "universal" {
+        themes::path(&file.plugin_key, &file.sha256)
+    } else {
+        format!("packages/{driver}/{name}")
+    };
     // Recheck after reading the blob, in case access or the current release changed during I/O.
     let allowed = laravel::db::transaction(async |tx| {
         if !withdrawal::file_allowed(tx, &path, &file.sha256).await? {

@@ -40,6 +40,7 @@ use serde::Serialize;
 
 #[derive(db::FromRow, Serialize)]
 pub(crate) struct Item {
+    pub kind: String,
     pub id: u64,
     pub revision_no: i32,
     pub version_id: u64,
@@ -59,7 +60,7 @@ pub(crate) async fn queue(user: &User) -> laravel::Result<Vec<Item>> {
     laravel::abort_unless(user.is_reviewer(), 403)?;
     let reviewer = user.id;
     db::query!("SELECT r.id, r.revision_no, r.version_id, v.version, p.plugin_key, r.metadata->>'name' AS name,
-        p.access, p.price_cents, p.restricted_revision_id, a.name AS author, r.submitted_at,
+        p.kind, p.access, p.price_cents, p.restricted_revision_id, a.name AS author, r.submitted_at,
         COALESCE((SELECT jsonb_agg(driver ORDER BY driver) FROM revision_variants WHERE revision_id=r.id),'[]'::jsonb) AS drivers
         FROM plugin_versions v JOIN plugin_revisions r ON r.id=v.head_revision_id AND r.version_id=v.id
         JOIN plugins p ON p.id=v.plugin_id JOIN users a ON a.id=r.author_id
@@ -119,11 +120,11 @@ pub(crate) async fn lock_submission(tx: &mut db::Transaction<'_>, actor: u64, id
         .await?
         .or_abort(404)?;
     let plugin_id = version.plugin_id;
-    let (owner, plugin_key, access, price_cents, restricted_revision_id) = db::query!(
+    let (owner, plugin_key, kind, access, price_cents, restricted_revision_id) = db::query!(
         tx,
-        "SELECT owner_id,plugin_key,access,price_cents,restricted_revision_id FROM plugins WHERE id={plugin_id} FOR UPDATE"
+        "SELECT owner_id,plugin_key,kind,access,price_cents,restricted_revision_id FROM plugins WHERE id={plugin_id} FOR UPDATE"
     )
-    .select_one_as::<(u64, String, String, i64, Option<u64>)>()
+    .select_one_as::<(u64, String, String, String, i64, Option<u64>)>()
     .await?
     .or_abort(404)?;
     let reviewer = db::query!(tx, "SELECT * FROM users WHERE id={actor} FOR UPDATE")
@@ -153,6 +154,7 @@ pub(crate) async fn lock_submission(tx: &mut db::Transaction<'_>, actor: u64, id
         || submission.version_id != version.id
         || submission.state != "submitted"
         || submission.metadata.id != plugin_key
+        || submission.metadata.is_theme() != (kind == "theme")
     {
         invalid!(preview=>"修订已发生变化，请刷新审核队列。");
     }

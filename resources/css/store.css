@@ -669,3 +669,88 @@
         }
     }
 }
+
+.store {
+    .theme-tally,
+    .theme-actions,
+    .theme-card dialog div {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: space-between;
+        align-items: center;
+        gap: 12px;
+    }
+    .theme-tally {
+        margin-bottom: 22px;
+    }
+    .theme-card {
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        min-width: 0;
+        font-size: 14px;
+        .theme-image {
+            background: #f2f7f5;
+            border-bottom: 1px solid var(--line);
+            aspect-ratio: 16/10;
+            width: 100%;
+            cursor: zoom-in;
+            overflow: hidden;
+            img {
+                width: 100%;
+                height: 100%;
+                object-fit: contain;
+            }
+        }
+        .theme-image:focus-visible {
+            outline-offset: -4px;
+        }
+        .theme-info {
+            display: flex;
+            flex: 1;
+            flex-direction: column;
+            padding: 20px;
+            gap: 10px;
+        }
+        details {
+            color: var(--muted);
+            summary {
+                cursor: pointer;
+            }
+        }
+        .theme-actions {
+            margin-top: auto;
+            padding-top: 8px;
+        }
+        dialog {
+            border-radius: 12px;
+            margin: auto;
+            max-width: min(94vw, 1280px);
+            color: var(--text);
+            background: white;
+            div {
+                padding: 12px 20px;
+            }
+            img {
+                max-height: 76dvh;
+                object-fit: contain;
+            }
+            button {
+                color: var(--green);
+                padding: 8px;
+            }
+            &::backdrop {
+                background: #10251fcc;
+            }
+        }
+    }
+    .store-hero .title-row:has(> a + a) {
+        flex-wrap: wrap;
+        gap: 12px 22px;
+        h1 {
+            margin-right: auto;
+        }
+    }
+}

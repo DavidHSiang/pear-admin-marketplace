@@ -253,6 +253,7 @@ function Market({ catalogUrl, locked, offers }: { catalogUrl: string; locked: Dr
                             Pear Admin
                         </a>
                         <nav aria-label="市场导航">
+                            {import.meta.env.MODE !== 'static' && <a href="/marketplace/themes">主题市场</a>}
                             <a href="#guide" aria-current={hash === '#guide' ? 'page' : undefined}>
                                 <Icon name="book" />
                                 安装指南

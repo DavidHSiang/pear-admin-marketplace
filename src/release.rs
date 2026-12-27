@@ -333,6 +333,7 @@ struct Manifest {
 
 #[derive(Deserialize)]
 struct Metadata {
+    kind: Option<String>,
     id: String,
     name: String,
     version: String,
@@ -417,6 +418,9 @@ fn inspect_package(bytes: &[u8], connector: bool) -> Result<Plugin, String> {
     let text = std::str::from_utf8(&manifest).map_err(|_| "plugin.toml 非 UTF-8")?;
     let manifest: Manifest = toml::from_str(text).map_err(|e| format!("plugin.toml 无效 {}", e.message()))?;
     let m = manifest.plugin;
+    if m.kind.as_deref().is_some_and(|kind| kind != "plugin") {
+        return Err("功能插件包类型不匹配".into());
+    }
     if root.as_deref() != Some(m.id.as_str()) {
         return Err(format!("顶层目录与 plugin.toml 的 id {} 不一致", m.id));
     }

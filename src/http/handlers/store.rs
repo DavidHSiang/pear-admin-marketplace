@@ -19,6 +19,17 @@ pub async fn index() -> laravel::Result<Page> {
     ))
 }
 
+pub async fn themes(request: Request) -> laravel::Result<Page> {
+    let standalone = request.path() == "/marketplace/themes";
+    let themes = crate::models::themes::catalog(true).await?;
+    head::merge(metadata(
+        "主题市场",
+        "预览和下载 Pear Admin Laravel 后台主题。",
+        request.path(),
+    ));
+    Ok(inertia::render("Marketplace/Themes", props! {themes,standalone}))
+}
+
 pub async fn show(Params(id): Params<String>) -> Page {
     let catalog = match withdrawal::current_with_catalog().await {
         Ok(Some((_, catalog))) => catalog,

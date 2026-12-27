@@ -85,6 +85,9 @@
             .sqlite {
                 background: var(--accent);
             }
+            .universal {
+                background: #935fb5;
+            }
             .connector {
                 background: #a96421;
             }

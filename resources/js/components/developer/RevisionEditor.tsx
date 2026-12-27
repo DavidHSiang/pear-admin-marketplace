@@ -1,12 +1,11 @@
 import { Form } from '@inertiajs/react';
 import { useRef, useState } from 'react';
-import { drivers, type Driver } from '@/marketplace/catalog';
+import { drivers as databases } from '@/marketplace/catalog';
+import { variants as drivers, type VariantKey as Driver } from '@/types/revision';
 import type { Revision } from '@/types/revision';
 import { focusError, Notice } from './DeveloperShell';
 import { VariantSummary, ReturnReason } from './RevisionSummary';
 
-const driverKeys = Object.keys(drivers) as Driver[];
-const maxSize = 64 * 1024 * 1024;
 type Upload = { driver: Driver; file: File };
 type Props = { personal: boolean; head: Revision; path: string; busy: boolean; setBusy: (busy: boolean) => void };
 
@@ -49,6 +48,10 @@ function ReviewControl({ head, path, busy, setBusy, personal }: Props) {
 }
 
 export function RevisionEditor({ head, path, busy, setBusy, personal }: Props) {
+    const theme = head.metadata.kind === 'theme';
+    const driverKeys: Driver[] = theme ? ['universal'] : (Object.keys(databases) as Driver[]);
+    const limit = theme ? 8 : 64;
+    const maxSize = limit * 1024 * 1024;
     const [upload, setUpload] = useState<Upload>();
     const [feedback, setFeedback] = useState('');
     const [notes, setNotes] = useState('');
@@ -91,7 +94,7 @@ export function RevisionEditor({ head, path, busy, setBusy, personal }: Props) {
         if (!file) return;
         if (!file.size || file.size > maxSize) {
             clearUpload();
-            setFeedback(file.size ? '文件超过 64 MiB，请重新选择。' : '文件为空，请重新选择。');
+            setFeedback(file.size ? '文件超过 ' + limit + ' MiB，请重新选择。' : '文件为空，请重新选择。');
             field.focus();
             return;
         }
@@ -167,8 +170,12 @@ export function RevisionEditor({ head, path, busy, setBusy, personal }: Props) {
                             <Notice>{errors.changelog}</Notice>
                         </div>
                         <div>
-                            <h3>数据库安装包</h3>
-                            <p className="hint">每次选择一个 ZIP，最大 64 MiB。上传后生成新修订并校验源码包。</p>
+                            <h3>{theme ? '主题安装包' : '数据库安装包'}</h3>
+                            <p className="hint">
+                                {theme
+                                    ? 'Theme API 1 · ZIP 最大 8 MiB'
+                                    : '每次选择一个 ZIP，最大 64 MiB。上传后生成新修订并校验源码包。'}
+                            </p>
                         </div>
                         <div className="variants">
                             {driverKeys.map((driver) => {
@@ -184,7 +191,7 @@ export function RevisionEditor({ head, path, busy, setBusy, personal }: Props) {
                                                 <input
                                                     type="file"
                                                     accept=".zip,application/zip"
-                                                    aria-label={name + ' 插件包'}
+                                                    aria-label={theme ? '主题包' : name + ' 插件包'}
                                                     ref={(node) => {
                                                         if (node) inputs.current[driver] = node;
                                                         else delete inputs.current[driver];
@@ -219,7 +226,9 @@ export function RevisionEditor({ head, path, busy, setBusy, personal }: Props) {
                                                     </button>
                                                 </div>
                                                 <div className="field">
-                                                    <label htmlFor="notes">{name} 适配说明</label>
+                                                    <label htmlFor="notes">
+                                                        {theme ? '主题说明' : name + ' 适配说明'}
+                                                    </label>
                                                     <textarea
                                                         id="notes"
                                                         name="notes"

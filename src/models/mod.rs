@@ -5,6 +5,7 @@ pub mod publication;
 pub mod review;
 pub mod revision;
 pub mod snapshot;
+pub(crate) mod themes;
 mod user;
 pub mod withdrawal;
 

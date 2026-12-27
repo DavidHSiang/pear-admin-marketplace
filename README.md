@@ -32,6 +32,18 @@ npm run dev
 - 从[开发者中心](http://127.0.0.1:8000/developer)注册，在本机队列日志中打开验证邮件链接。创建插件和版本，逐个上传对应数据库的 ZIP。市场只解析归档，不编译或执行插件。
 - 使用独立已验证账号进行[审核](http://127.0.0.1:8000/reviews)与[运营](http://127.0.0.1:8000/operations)。角色由维护者通过命令行设置。审核人不能审核自己的投稿。作者和运营可以查看各自权限范围内的[下载统计](http://127.0.0.1:8000/statistics)。
 
+### 主题插件
+
+[浏览本机主题市场](http://127.0.0.1:8000/marketplace/themes)或从「开发者中心 → 新建插件」选择「主题」。接入官网时入口为 `/store/themes`。主题只需一个通用 ZIP，由后台「主题管理」预览和启用。
+
+```bash
+pear-admin-laravel plugin init seaside --kind theme
+cd seaside
+pear-admin-laravel plugin dev --watch
+```
+
+参阅[主题开发、发布和安装](docs/THEMES.md)，了解打包、人工审核、作者个人库、独立主题目录和升级方式。以下发布权限同样适用于主题。
+
 ### 发布方式
 
 | 类型 | 谁可以创建 | 校验通过后 | 下载范围 |

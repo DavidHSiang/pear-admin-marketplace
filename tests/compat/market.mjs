@@ -40,7 +40,9 @@ function run(file, args, options = {}) {
 function prepareMarket() {
     if (binary) return;
     assert.ok(Number(process.versions.node.split('.')[0]) >= 24, '需使用 Node.js 24 或更新版本');
-    assert.equal(run(cli, ['--version']).toString().trim(), 'pear-admin-laravel 2.2.0');
+    const version = run(cli, ['--version']).toString().trim();
+    if (process.env.PEAR_THEME_CLI === '1') assert.match(version, /^pear-admin-laravel 2\.[0-9]+\.[0-9]+/);
+    else assert.equal(version, 'pear-admin-laravel 2.2.0');
     assert.equal(sha256(readFileSync(archive)), '1675ddfb5a853b14b1338b99d22ad28828255b395fbd825103febe9c0ecf7409');
     const build = run('cargo', ['build', '--locked', '--bin', 'pear-admin-marketplace', '--message-format=json'], {
         cwd: resolve(import.meta.dirname, '../..'),

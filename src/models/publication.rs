@@ -8,7 +8,7 @@ use tokio::sync::Semaphore;
 use super::{
     review::Item,
     revision::{self, RevisionHistory},
-    snapshot,
+    snapshot, themes,
 };
 use crate::{jobs, release};
 
@@ -50,7 +50,7 @@ pub(crate) async fn preview(
     submission: &RevisionHistory,
 ) -> laravel::Result<(Option<release::Plugin>, Preview)> {
     let active = active().await?;
-    let current = if item.access == "free" {
+    let current = if item.access == "free" && item.kind != "theme" {
         active
             .as_ref()
             .and_then(|s| release::validate_catalog(s.catalog.as_bytes()).ok())
@@ -102,7 +102,11 @@ async fn restricted_current(item: &Item) -> laravel::Result<Option<release::Plug
         plugin.downloads.insert(
             driver.clone(),
             release::Download {
-                file: format!("/developer/library/{id}/{driver}"),
+                file: if item.access == "free" {
+                    themes::path(key, &variant.sha256)
+                } else {
+                    format!("/developer/library/{id}/{driver}")
+                },
                 size: variant.size as usize,
                 sha256: variant.sha256,
             },
@@ -113,7 +117,7 @@ async fn restricted_current(item: &Item) -> laravel::Result<Option<release::Plug
 
 fn preview_digest(item: &Item, catalog: &[u8]) -> String {
     let digest = release::sha256(catalog);
-    if item.access == "free" {
+    if item.access == "free" && item.kind != "theme" {
         return digest;
     }
     // A restricted replacement does not advance the public generation.
@@ -123,7 +127,16 @@ fn preview_digest(item: &Item, catalog: &[u8]) -> String {
 
 fn intact(submission: &RevisionHistory) -> bool {
     let revision = &submission.revision;
-    revision.validation_snapshot_id.is_some()
+    let compatible = if revision.metadata.is_theme() {
+        submission.variants.len() == 1 && submission.variants[0].driver == "universal"
+    } else {
+        submission
+            .variants
+            .iter()
+            .all(|f| release::DRIVERS.contains(&f.driver.as_str()))
+    };
+    compatible
+        && revision.validation_snapshot_id.is_some()
         && revision::complete_report(revision, &submission.variants)
         && revision.variant_set_sha256 == revision::variant_set_sha256(&submission.variants)
 }
@@ -216,6 +229,7 @@ async fn prepare(
     if id != item.id
         || revision.version_id != item.version_id
         || revision.metadata.id != item.plugin_key
+        || revision.metadata.is_theme() != (item.kind == "theme")
         || !intact(submission)
     {
         return Err("插件资料、变体集合或校验报告已变更，请重新送审。".into());
@@ -234,7 +248,12 @@ async fn prepare(
     }
     let expected = jobs::frozen(&revision.metadata, item.version.clone());
     let uploads = jobs::files(&submission.variants).map_err(|_| "请核对送审附件。")?;
-    let bytes = jobs::candidate(&base.catalog, expected.clone(), &uploads)?;
+    let theme = revision.metadata.is_theme();
+    let bytes = if theme {
+        serde_json::to_vec(&(id, &expected, digest)).map_err(|_| "无法编码主题候选版本")?
+    } else {
+        jobs::candidate(&base.catalog, expected.clone(), &uploads)?
+    };
     let stage = confirmation.is_some();
     if let Some(confirmed) = confirmation
         && (confirmed.generation != base.generation
@@ -242,6 +261,26 @@ async fn prepare(
             || confirmed.catalog_sha256 != preview_digest(item, &bytes))
     {
         return Err("预览已过期。".into());
+    }
+    if theme {
+        let eligible = db::transaction(async |tx| {
+            themes::eligible(tx, id, &item.plugin_key, &submission.variants[0].sha256).await
+        })
+        .await;
+        if !matches!(eligible, Ok(true)) {
+            return Err("主题已撤回或无法核对预览图。".into());
+        }
+        let permit = PREFLIGHTS.acquire().await.map_err(|_| "暂时无法校验，请重试。")?;
+        task::spawn_blocking(move || {
+            let _permit = permit;
+            inspect_uploads(&expected, &uploads, stage)
+        })
+        .await
+        .map_err(|_| "校验中断，请重试。")??;
+        return Ok(Candidate {
+            catalog: String::from_utf8(bytes).map_err(|_| "目录编码错误。")?,
+            count: 1,
+        });
     }
     let parsed = release::validate_catalog(&bytes)?;
     let count = parsed.plugins.len();
@@ -281,11 +320,11 @@ async fn prepare(
 
 fn inspect_uploads(expected: &release::Plugin, uploads: &[jobs::Upload], stage: bool) -> Result<(), String> {
     for upload in uploads {
-        let Ok(Ok(bytes)) = jobs::inspect_upload(expected, upload) else {
+        let Ok(Ok(checked)) = jobs::inspect_upload(expected, upload) else {
             return Err(format!("{} 安装包无法读取或校验失败。", upload.driver));
         };
         if stage {
-            snapshot::store_blob(&upload.sha256, &bytes).map_err(|_| "未通过私有包回读校验。".to_owned())?;
+            snapshot::store_blob(&upload.sha256, &checked.bytes).map_err(|_| "未通过私有包回读校验。".to_owned())?;
         }
     }
     Ok(())
@@ -337,7 +376,11 @@ pub(crate) async fn save_private(
         revision: head,
         variants: revision::variants(revision_id).await?,
     };
-    if ready.revision.state != "ready" || ready.revision.metadata.id != plugin.plugin_key || !intact(&ready) {
+    if ready.revision.state != "ready"
+        || ready.revision.metadata.id != plugin.plugin_key
+        || ready.revision.metadata.is_theme() != (plugin.kind == "theme")
+        || !intact(&ready)
+    {
         invalid!(revision_id => "请先完成当前修订的安装包校验。");
     }
     let Some(base) = active().await? else {
@@ -345,10 +388,15 @@ pub(crate) async fn save_private(
     };
     let expected = jobs::frozen(&ready.revision.metadata, version.version.clone());
     let uploads = jobs::files(&ready.variants)?;
-    let Ok(parsed) =
-        jobs::candidate(&base.catalog, expected.clone(), &uploads).and_then(|bytes| release::validate_catalog(&bytes))
-    else {
-        invalid!(revision_id => "当前目录与插件不兼容，请核对依赖。");
+    let parsed = if ready.revision.metadata.is_theme() {
+        None
+    } else {
+        let Ok(parsed) = jobs::candidate(&base.catalog, expected.clone(), &uploads)
+            .and_then(|bytes| release::validate_catalog(&bytes))
+        else {
+            invalid!(revision_id => "当前目录与插件不兼容，请核对依赖。");
+        };
+        Some(parsed)
     };
     // Read and verify all bytes before taking any row locks.
     let permit = PREFLIGHTS.acquire().await?;
@@ -363,7 +411,12 @@ pub(crate) async fn save_private(
 
     db::transaction(async |tx| {
         let key = &plugin.plugin_key;
-        if !matches!(verify_candidate(tx, &base, key, true, &parsed).await, Ok(true)) {
+        let eligible=if let Some(parsed)=parsed {
+            verify_candidate(tx, &base, key, true, &parsed).await
+        } else {
+            themes::eligible(tx, revision_id, key, &ready.variants[0].sha256).await
+        };
+        if !matches!(eligible, Ok(true)) {
             invalid!(revision_id => "目录或安装包状态已变化，请重新校验。");
         }
         let (_, head) = revision::locked_head(user, plugin_id, version_id, revision_id).await?;
@@ -388,10 +441,11 @@ pub(crate) async fn save_private(
         let owner = actor.id;
         let previous = plugin.restricted_revision_id;
         let number = &version.version;
+        let kind=&plugin.kind;
         let changed = db::query!(
             tx,
             "UPDATE plugins SET restricted_revision_id={revision_id}
-             WHERE id={plugin_id} AND owner_id={owner} AND access='private' AND price_cents=0 AND plugin_key={key}
+             WHERE id={plugin_id} AND owner_id={owner} AND kind={kind} AND access='private' AND price_cents=0 AND plugin_key={key}
              AND restricted_revision_id IS NOT DISTINCT FROM {previous}
              AND EXISTS (SELECT FROM plugin_versions WHERE id={version_id} AND version={number})"
         )
@@ -469,6 +523,16 @@ pub(crate) async fn publish(user: &User, id: u64, confirmed: Confirmation) -> la
             "version": item.version,
         });
         let (action, snapshot_id, generation) = match (locked.access.as_str(), locked.price_cents) {
+            ("free", 0) | ("paid", 1..=99_999_999) if item.kind == "theme" => {
+                if !themes::publish(tx, &item, locked.version.plugin_id, &submission.variants[0]).await? {
+                    invalid!(preview=>"主题或预览图已变化，请重新预览。");
+                }
+                details["access"] = locked.access.into();
+                details["price_cents"] = locked.price_cents.into();
+                details["previous_revision_id"] = locked.restricted_revision_id.into();
+                details["preview_sha256"] = confirmed.catalog_sha256.into();
+                ("theme_published", base.id, locked.generation)
+            }
             ("free", 0) if locked.restricted_revision_id.is_none() => {
                 let snapshot_id = match snapshot::write_catalog(tx, &candidate.catalog, Some(id)).await {
                     Ok(snapshot_id) => snapshot_id,

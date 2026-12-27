@@ -580,3 +580,12 @@
         }
     }
 }
+
+.dev-panel .theme-preview {
+    margin: 16px auto;
+    width: 100%;
+    max-height: 360px;
+    object-fit: contain;
+    border-radius: 8px;
+    background: #f1f5f3;
+}

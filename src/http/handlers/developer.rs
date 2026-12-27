@@ -35,6 +35,7 @@ struct PluginSummary {
     plugin_key: String,
     name: String,
     category: String,
+    kind: String,
     access: String,
     price_cents: i64,
 }
@@ -43,7 +44,7 @@ async fn workspace(user: User, plugin: Option<Plugin>) -> laravel::Result<Page> 
     let owner = user.id;
     let can_publish_private = user.can_publish_private();
     let plugins = db::query!(
-        "SELECT id,plugin_key,name,category,access,price_cents FROM plugins
+        "SELECT id,plugin_key,name,category,kind,access,price_cents FROM plugins
         WHERE owner_id={owner} AND (access<>'private' OR {can_publish_private}) ORDER BY id DESC"
     )
     .select_as::<PluginSummary>()
@@ -61,7 +62,7 @@ async fn workspace(user: User, plugin: Option<Plugin>) -> laravel::Result<Page> 
     let user = super::access::account(&user).await?;
     Ok(inertia::render(
         "Developer/Workspace",
-        props! {user, plugins, plugin, versions, can_publish_private, can_publish_paid, access_version => 1},
+        props! {user, plugins, plugin, versions, can_publish_private, can_publish_paid, access_version => 1, theme_api => 1},
     ))
 }
 
@@ -70,6 +71,7 @@ async fn workspace(user: User, plugin: Option<Plugin>) -> laravel::Result<Page> 
 pub struct Profile {
     plugin_key: Option<String>,
     access: Option<String>,
+    kind: Option<String>,
     price_cents: Option<i64>,
     #[validate(required, max_length(255))]
     name: String,
@@ -96,7 +98,8 @@ pub async fn store(Authenticated(user): Authenticated<User>, Valid(form): Valid<
     if module == "marketplace" || release::BUILTINS.iter().any(|id| release::module_name(id) == module) {
         invalid!(plugin_key => "此 ID 为官方插件保留，请更换。");
     }
-    form.validate_metadata(key)?;
+    let kind = form.kind.as_deref().unwrap_or("plugin");
+    form.validate_metadata(key, kind)?;
     let access = form.access.as_deref().unwrap_or("free");
     let price_cents = form.price_cents.unwrap_or(0);
     laravel::abort_unless(access != "private" || user.can_publish_private(), 403)?;
@@ -113,6 +116,7 @@ pub async fn store(Authenticated(user): Authenticated<User>, Valid(form): Valid<
     }
     let plugin = match create!(Plugin {
         owner_id: user.id,
+        kind: kind,
         access: access,
         price_cents: price_cents,
         plugin_key: key,
@@ -146,7 +150,10 @@ pub async fn update(
     {
         invalid!(access => "创建后不能更改访问方式和价格。");
     }
-    form.validate_metadata(&plugin.plugin_key)?;
+    if form.kind.as_deref().is_some_and(|kind| kind != plugin.kind) {
+        invalid!(kind => "创建后不能更改插件类型。");
+    }
+    form.validate_metadata(&plugin.plugin_key, &plugin.kind)?;
     update!(plugin {
         name: form.name,
         category: form.category,
@@ -160,8 +167,29 @@ pub async fn update(
 }
 
 impl Profile {
-    fn validate_metadata(&self, key: &str) -> laravel::Result<()> {
+    fn validate_metadata(&self, key: &str, kind: &str) -> laravel::Result<()> {
         let mut errors = InvalidInput::new();
+        if !matches!(kind, "plugin" | "theme") {
+            errors.add("kind", "请选择功能插件或主题。");
+        }
+        if kind == "theme" {
+            if self.category != "extension"
+                || !self.required.is_empty()
+                || !self.optional.is_empty()
+                || self.default_enabled
+            {
+                errors.add("kind", "主题不能带功能依赖或默认启用。");
+            }
+            if key.eq_ignore_ascii_case("pear") {
+                errors.add("plugin_key", "内置主题 ID 已保留。");
+            }
+            if self.name.chars().count() > 64 {
+                errors.add("name", "主题名称限 64 字。");
+            }
+            if self.description.chars().count() > 500 || self.description.chars().any(char::is_control) {
+                errors.add("description", "主题介绍限 500 字单行文本。");
+            }
+        }
         if self
             .name
             .chars()

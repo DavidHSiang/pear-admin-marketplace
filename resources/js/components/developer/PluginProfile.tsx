@@ -6,6 +6,7 @@ import { focusError, Notice } from './DeveloperShell';
 
 export type PluginSummary = PluginAccess & {
     id: number;
+    kind: 'plugin' | 'theme';
     plugin_key: string;
     name: string;
     category: Category;
@@ -24,6 +25,7 @@ function dependencies(value: string) {
 }
 
 type Fields = {
+    kind?: string;
     name: string;
     category: string;
     plugin_key?: string;
@@ -56,6 +58,8 @@ export function PluginForm({
     close: () => void;
 }) {
     const [access, setAccess] = useState<PluginAccess['access']>(plugin?.access ?? 'free');
+    const [kind, setKind] = useState(plugin?.kind ?? 'plugin');
+    const theme = kind === 'theme';
     const pricing = !plugin && access === 'paid';
     return (
         <section className="dev-panel">
@@ -69,9 +73,11 @@ export function PluginForm({
                 transform={(data) => ({
                     ...data,
                     ...(!plugin && { access, price_cents: access === 'paid' ? toCents(data.price_cents ?? '') : 0 }),
-                    required: dependencies(data.required),
-                    optional: dependencies(data.optional),
-                    default_enabled: data.default_enabled === 'yes',
+                    kind,
+                    category: theme ? 'extension' : data.category,
+                    required: theme ? [] : dependencies(data.required),
+                    optional: theme ? [] : dependencies(data.optional),
+                    default_enabled: !theme && data.default_enabled === 'yes',
                 })}
                 className="field-stack"
                 onError={focusError}
@@ -80,9 +86,24 @@ export function PluginForm({
             >
                 {({ errors, processing }) => (
                     <>
+                        {!plugin && (
+                            <div className="field">
+                                <label htmlFor="kind">插件类型</label>
+                                <select
+                                    id="kind"
+                                    name="kind"
+                                    value={kind}
+                                    onChange={(event) => setKind(event.target.value === 'theme' ? 'theme' : 'plugin')}
+                                >
+                                    <option value="plugin">功能插件</option>
+                                    <option value="theme">主题</option>
+                                </select>
+                            </div>
+                        )}
+                        <Notice>{errors.kind}</Notice>
                         <div className="field-pair">
                             <div className="field">
-                                <label htmlFor="plugin-key">插件 ID</label>
+                                <label htmlFor="plugin-key">{theme ? '主题 ID' : '插件 ID'}</label>
                                 <input
                                     id="plugin-key"
                                     name={plugin ? undefined : 'plugin_key'}
@@ -101,11 +122,11 @@ export function PluginForm({
                                 <Notice>{errors.plugin_key}</Notice>
                             </div>
                             <div className="field">
-                                <label htmlFor="plugin-name">插件名称</label>
+                                <label htmlFor="plugin-name">{theme ? '主题名称' : '插件名称'}</label>
                                 <input
                                     id="plugin-name"
                                     name="name"
-                                    maxLength={255}
+                                    maxLength={theme ? 64 : 255}
                                     defaultValue={plugin?.name}
                                     required
                                     aria-invalid={!!errors.name}
@@ -155,28 +176,30 @@ export function PluginForm({
                                     <Notice>{errors.price_cents}</Notice>
                                 </div>
                             )}
-                            <div className="field">
-                                <label htmlFor="category">分类</label>
-                                <select
-                                    name="category"
-                                    id="category"
-                                    defaultValue={plugin?.category ?? 'business'}
-                                    aria-invalid={!!errors.category}
-                                >
-                                    {Object.entries(categories).map(([id, label]) => (
-                                        <option key={id} value={id}>
-                                            {label}
-                                        </option>
-                                    ))}
-                                </select>
-                                <Notice>{errors.category}</Notice>
-                            </div>
+                            {!theme && (
+                                <div className="field">
+                                    <label htmlFor="category">分类</label>
+                                    <select
+                                        name="category"
+                                        id="category"
+                                        defaultValue={plugin?.category ?? 'business'}
+                                        aria-invalid={!!errors.category}
+                                    >
+                                        {Object.entries(categories).map(([id, label]) => (
+                                            <option key={id} value={id}>
+                                                {label}
+                                            </option>
+                                        ))}
+                                    </select>
+                                    <Notice>{errors.category}</Notice>
+                                </div>
+                            )}
                         </div>
                         <div className="field">
-                            <label htmlFor="description">插件介绍</label>
+                            <label htmlFor="description">{theme ? '主题介绍' : '插件介绍'}</label>
                             <textarea
                                 rows={3}
-                                maxLength={10000}
+                                maxLength={theme ? 500 : 10000}
                                 id="description"
                                 name="description"
                                 defaultValue={plugin?.description}
@@ -185,35 +208,41 @@ export function PluginForm({
                             />
                             <Notice>{errors.description}</Notice>
                         </div>
-                        <div className="field-pair">
-                            {(['required', 'optional'] as const).map((field) => (
-                                <div className="field" key={field}>
-                                    <label htmlFor={field}>{field === 'required' ? '必需依赖' : '可选依赖'}</label>
-                                    <input
-                                        id={field}
-                                        name={field}
-                                        defaultValue={plugin?.[field].join(', ')}
-                                        spellCheck="false"
-                                        aria-invalid={!!errors[field]}
-                                        aria-describedby="deps-hint"
-                                    />
-                                    <Notice>{errors[field]}</Notice>
+                        {!theme && (
+                            <>
+                                <div className="field-pair">
+                                    {(['required', 'optional'] as const).map((field) => (
+                                        <div className="field" key={field}>
+                                            <label htmlFor={field}>
+                                                {field === 'required' ? '必需依赖' : '可选依赖'}
+                                            </label>
+                                            <input
+                                                id={field}
+                                                name={field}
+                                                defaultValue={plugin?.[field].join(', ')}
+                                                spellCheck="false"
+                                                aria-invalid={!!errors[field]}
+                                                aria-describedby="deps-hint"
+                                            />
+                                            <Notice>{errors[field]}</Notice>
+                                        </div>
+                                    ))}
                                 </div>
-                            ))}
-                        </div>
-                        <p className="hint" id="deps-hint">
-                            按清单顺序填写插件 ID，多个用逗号隔开。没有依赖时留空。
-                        </p>
-                        <label className="check-field">
-                            <input
-                                type="checkbox"
-                                name="default_enabled"
-                                value="yes"
-                                defaultChecked={plugin?.default_enabled ?? true}
-                            />
-                            默认启用
-                        </label>
-                        <Notice>{errors.default_enabled}</Notice>
+                                <p className="hint" id="deps-hint">
+                                    按清单顺序填写插件 ID，多个用逗号隔开。没有依赖时留空。
+                                </p>
+                                <label className="check-field">
+                                    <input
+                                        type="checkbox"
+                                        name="default_enabled"
+                                        value="yes"
+                                        defaultChecked={plugin?.default_enabled ?? true}
+                                    />
+                                    默认启用
+                                </label>
+                                <Notice>{errors.default_enabled}</Notice>
+                            </>
+                        )}
                         <div className="actions">
                             <button className="primary" type="submit" disabled={processing}>
                                 保存草稿
@@ -243,7 +272,9 @@ function ListingControl({ plugin }: { plugin: Plugin }) {
         >
             {({ processing, errors }) => (
                 <>
-                    <p className="hint">{plugin.listed ? '已上架 · 暂未开放购买' : '已下架'}</p>
+                    <p className="hint">
+                        {plugin.listed ? (plugin.access === 'paid' ? '已上架 · 暂未开放购买' : '已上架') : '已下架'}
+                    </p>
                     <button className="secondary" type="submit" disabled={processing}>
                         {plugin.listed ? '下架' : '上架'}
                     </button>
@@ -271,26 +302,32 @@ export function PluginProfile({ plugin, edit }: { plugin: Plugin; edit?: () => v
                     <span className="hint">仅可查看</span>
                 )}
             </div>
-            {edit && plugin.access === 'paid' && plugin.has_release && <ListingControl plugin={plugin} />}
+            {edit &&
+                (plugin.access === 'paid' || (plugin.kind === 'theme' && plugin.access === 'free')) &&
+                plugin.has_release && <ListingControl plugin={plugin} />}
             <p className="long-copy">{plugin.description}</p>
-            <dl className="plugin-facts">
-                <div>
-                    <dt>分类</dt>
-                    <dd>{categories[plugin.category]}</dd>
-                </div>
-                <div>
-                    <dt>默认启用</dt>
-                    <dd>{plugin.default_enabled ? '是' : '否'}</dd>
-                </div>
-                <div>
-                    <dt>必需依赖</dt>
-                    <dd>{plugin.required.join(' → ') || '无'}</dd>
-                </div>
-                <div>
-                    <dt>可选依赖</dt>
-                    <dd>{plugin.optional.join(' → ') || '无'}</dd>
-                </div>
-            </dl>
+            {plugin.kind === 'theme' ? (
+                <p className="hint">后台主题 · Theme API 1</p>
+            ) : (
+                <dl className="plugin-facts">
+                    <div>
+                        <dt>分类</dt>
+                        <dd>{categories[plugin.category]}</dd>
+                    </div>
+                    <div>
+                        <dt>默认启用</dt>
+                        <dd>{plugin.default_enabled ? '是' : '否'}</dd>
+                    </div>
+                    <div>
+                        <dt>必需依赖</dt>
+                        <dd>{plugin.required.join(' → ') || '无'}</dd>
+                    </div>
+                    <div>
+                        <dt>可选依赖</dt>
+                        <dd>{plugin.optional.join(' → ') || '无'}</dd>
+                    </div>
+                </dl>
+            )}
         </section>
     );
 }

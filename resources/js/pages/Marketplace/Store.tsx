@@ -73,6 +73,7 @@ export default function Store({ catalogUrl, offers = [] }: { catalogUrl: string;
                 <div className="wrap">
                     <div className="title-row">
                         <h1>插件市场</h1>
+                        <a href="/store/themes">主题市场 →</a>
                         <a href="/docs/publish/">
                             插件开发指南 <span aria-hidden="true">↗</span>
                         </a>

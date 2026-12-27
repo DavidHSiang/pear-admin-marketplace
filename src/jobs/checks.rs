@@ -52,7 +52,7 @@ fn damaged_bytes_and_malformed_packages_get_field_reports_without_source_executi
     };
     assert!(inspect_upload(&expected, &upload).is_err());
     std::fs::write(&file, &bytes).unwrap();
-    assert_eq!(inspect_upload(&expected, &upload).unwrap().unwrap(), bytes);
+    assert_eq!(inspect_upload(&expected, &upload).unwrap().unwrap().bytes, bytes);
     std::fs::write(&file, vec![1; bytes.len()]).unwrap();
     assert_eq!(
         inspect_upload(&expected, &upload).unwrap().unwrap_err()[0]["field"],

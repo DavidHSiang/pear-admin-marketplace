@@ -43,7 +43,7 @@ cargo run --locked -- marketplace:role 4 official --actor maintainer --reason '�
 
 新版本先执行 `cargo run --locked -- migrate`，再使用同步构建的服务、队列和页面。现有插件默认为公开免费。付费发布资格集中在 `paid_publishers` 数据库视图，工作台、API、审核和市场展示共同使用这项判断。当前仅已验证的官方账号符合条件，未开放交易。个人库下载必须经过 `/developer/library/` 的登录检查。请勿把文件存储目录暴露为静态资源，备份需包含完整的 `MARKET_STORAGE`。
 
-审核时核对资料变更、安装包摘要、适配说明和预览。目录变化后必须重新预览。正常换版保留历史链接。常规下架封禁指定路径，紧急撤回同时封禁同摘要别名，依赖该包的失效变体一并退出目录。撤回后清理任何旧代理缓存，已选中问题包的向导需重新打开并改选可用版本。已下载的文件无法远程收回。
+审核时核对资料变更、安装包摘要、适配说明和预览。目录变化后必须重新预览。功能插件正常换版保留历史链接。[主题](THEMES.md)换版或下架后旧链接立即失效。常规下架封禁指定路径，紧急撤回同时封禁同摘要别名，依赖该包的失效变体一并退出目录。撤回后清理任何旧代理缓存，已选中问题包的向导需重新打开并改选可用版本。已下载的文件无法远程收回。
 
 公开下载统计按 UTC 日期、插件、版本和数据库汇总成功响应的 GET 请求。重复下载、对账和自动化检查也会计数。HEAD、失败和已禁用请求不计数。统计不代表安装成功或客户端完整接收。恢复后审计中的恢复前修订编号仅标识原库记录。
 
@@ -87,7 +87,7 @@ cargo test --locked
 npm run types:check
 npm run check
 npm run build
-node --test --test-concurrency=1 tests/compat/{cli,public-market,store,developer,restricted,published,verify,candidate,switch,static,recovery}.test.mjs
+node --test --test-concurrency=1 tests/compat/{cli,public-market,store,developer,restricted,themes,published,verify,candidate,switch,static,recovery}.test.mjs
 ```
 
 真实后台另按[嵌入验收](EMBEDDING.md)准备。三个原版后台均把 `PEAR_MARKETPLACE_URL` 设为 `https://127.0.0.1:32120/marketplace/index.html` 后，可分别复验动态站和带禁用记录保护的静态应急副本。

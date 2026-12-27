@@ -53,7 +53,11 @@ pub async fn report(user: &User, filters: &Filters) -> laravel::Result<Vec<Count
     if (!from.is_empty() && first.is_none())
         || (!to.is_empty() && last.is_none())
         || first.zip(last).is_some_and(|(start, end)| start > end)
-        || (!driver.is_empty() && !matches!(driver.as_str(), "connector" | "mysql" | "sqlite" | "postgres"))
+        || (!driver.is_empty()
+            && !matches!(
+                driver.as_str(),
+                "universal" | "connector" | "mysql" | "sqlite" | "postgres"
+            ))
         || plugin.len() > 64
         || version.chars().count() > 128
         || plugin.contains('\0')

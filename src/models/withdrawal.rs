@@ -498,8 +498,9 @@ async fn listed_packages(tx: &mut db::Transaction<'_>) -> laravel::Result<Vec<Li
     db::query!(
         tx,
         "SELECT p.path,p.sha256,i.plugin_key,i.version,i.driver,i.revision_id,
-            EXISTS(SELECT FROM snapshot_packages sp JOIN current_snapshot c ON c.snapshot_id=sp.snapshot_id
-                   WHERE c.id=1 AND sp.package_id=p.id) AS active
+            (EXISTS(SELECT FROM snapshot_packages sp JOIN current_snapshot c ON c.snapshot_id=sp.snapshot_id
+                   WHERE c.id=1 AND sp.package_id=p.id) OR EXISTS(SELECT FROM published_themes t
+                    WHERE t.revision_id=i.revision_id AND i.driver='universal' AND t.access='free')) AS active
          FROM packages p JOIN package_identities i ON p.id=i.package_id
          WHERE NOT EXISTS(SELECT FROM disabled_paths x WHERE x.path=p.path)
            AND NOT EXISTS(SELECT FROM disabled_hashes x WHERE x.sha256=lower(p.sha256))
@@ -660,6 +661,12 @@ async fn candidate(tx: &mut db::Transaction<'_>, mode: &str, path: &str) -> lara
         hashes: hash.iter().cloned().collect(),
     };
     let (result, mut affected) = disabled.prune(&source)?;
+    for item in all
+        .iter()
+        .filter(|p| p.active && p.driver == "universal" && disabled.paths.contains(&p.path))
+    {
+        affected.push(format!("{} {} · 主题", item.plugin_key, item.version));
+    }
     for item in all.iter().filter(|p| !p.active && disabled.paths.contains(&p.path)) {
         affected.push(format!(
             "{} {} · {}（历史下载）",

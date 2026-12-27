@@ -200,7 +200,8 @@ async fn verify_quarantine(tx: &mut db::Transaction<'_>) -> laravel::Result<()> 
     let entries = db::query!(
         tx,
         "SELECT DISTINCT v.private_key,v.size,v.sha256,
-        EXISTS(SELECT FROM restricted_plugins p WHERE p.revision_id=v.revision_id) AS in_library
+        (EXISTS(SELECT FROM restricted_plugins p WHERE p.revision_id=v.revision_id)
+         OR EXISTS(SELECT FROM package_identities i WHERE i.driver='universal' AND i.revision_id=v.revision_id)) AS in_library
         FROM revision_variants v"
     )
     .select_as::<(String, u64, String, bool)>()
@@ -256,6 +257,15 @@ async fn verify_history(tx: &mut db::Transaction<'_>, current: &Snapshot) -> lar
             SELECT FROM package_identities i WHERE NOT EXISTS (
                 SELECT FROM snapshot_packages sp JOIN audit_events a ON a.to_snapshot_id=sp.snapshot_id
                 WHERE sp.package_id=i.package_id
+            ) AND NOT EXISTS (
+                SELECT FROM audit_events a JOIN plugins p ON p.plugin_key=i.plugin_key
+                JOIN plugin_versions v ON v.plugin_id=p.id AND v.version=i.version
+                JOIN revision_variants f ON f.revision_id=v.published_revision_id AND f.driver=i.driver
+                JOIN theme_previews t ON t.revision_id=f.revision_id AND t.sha256=f.sha256
+                JOIN packages b ON b.id=i.package_id AND b.sha256=f.sha256 AND b.size=f.size
+                WHERE i.driver='universal' AND a.action='theme_published' AND a.revision_id=i.revision_id
+                AND i.revision_id=v.published_revision_id AND p.kind='theme' AND p.access='free'
+                AND b.path='themes/' || i.plugin_key || '-' || f.sha256 || '.zip'
             )
         )"
     )

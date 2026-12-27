@@ -1,4 +1,4 @@
-import { drivers } from '@/marketplace/catalog';
+import { variants as drivers } from '@/types/revision';
 import type { Issue, Report } from '@/types/revision';
 import { Notice } from './DeveloperShell';
 

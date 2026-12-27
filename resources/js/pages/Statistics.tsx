@@ -2,7 +2,7 @@ import { Form, Link } from '@inertiajs/react';
 import { DateFields } from '@/components/developer/DateFields';
 import { DeveloperShell, Logout, Notice, focusError } from '@/components/developer/DeveloperShell';
 import { PortalHeader, type PortalUser } from '@/components/developer/PortalHeader';
-import { drivers } from '@/marketplace/catalog';
+import { variants as drivers } from '@/types/revision';
 import '../../css/statistics.css';
 
 const allDrivers = { ...drivers, connector: '入口包' };
@@ -39,7 +39,7 @@ function Search({ filters, operations }: { filters: Filters; operations: boolean
                         <Notice>{errors.plugin}</Notice>
                     </div>
                     <div className="field">
-                        <label htmlFor="driver">数据库</label>
+                        <label htmlFor="driver">安装包</label>
                         <select name="driver" id="driver" defaultValue={filters.driver} aria-invalid={!!errors.driver}>
                             <option value="">全部</option>
                             {Object.entries(operations ? allDrivers : drivers).map(([key, name]) => (
@@ -181,7 +181,7 @@ function Requests({ title, rows }: { title: string; rows: Row[] }) {
                         <th scope="col">日期（UTC）</th>
                         <th scope="col">插件 ID</th>
                         <th scope="col">版本号</th>
-                        <th scope="col">数据库</th>
+                        <th scope="col">安装包</th>
                         <th scope="col">请求数</th>
                     </tr>
                 </thead>
@@ -191,7 +191,7 @@ function Requests({ title, rows }: { title: string; rows: Row[] }) {
                             <td data-label="日期（UTC）">{row.day}</td>
                             <td data-label="插件 ID">{row.plugin_key}</td>
                             <td data-label="版本号">{row.version}</td>
-                            <td data-label="数据库">{allDrivers[row.driver]}</td>
+                            <td data-label="安装包">{allDrivers[row.driver]}</td>
                             <td data-label="请求数">{numbers.format(row.requests)}</td>
                         </tr>
                     ))}

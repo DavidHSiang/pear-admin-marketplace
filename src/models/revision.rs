@@ -20,6 +20,8 @@ pub struct PluginVersion {
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Metadata {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
     pub id: String,
     pub name: String,
     pub category: String,
@@ -175,9 +177,16 @@ pub fn quarantine_path(key: &str) -> laravel::Result<PathBuf> {
     Ok(path)
 }
 
+impl Metadata {
+    pub fn is_theme(&self) -> bool {
+        self.kind.as_deref() == Some("theme")
+    }
+}
+
 impl From<&Plugin> for Metadata {
     fn from(plugin: &Plugin) -> Self {
         Self {
+            kind: (plugin.kind == "theme").then(|| plugin.kind.clone()),
             id: plugin.plugin_key.clone(),
             name: plugin.name.clone(),
             category: plugin.category.clone(),
@@ -395,6 +404,9 @@ pub(crate) async fn append(
             invalid!(keep => "只能保留当前修订中已有的包，不能重复保留或同时替换同一个驱动。");
         }
         let files: Vec<_> = retained.iter().chain(upload).collect();
+        if files.iter().any(|file| (file.driver == "universal") != (plugin.kind == "theme")) {
+            invalid!(driver => "主题仅支持通用包，功能插件须选择数据库。");
+        }
         let (state, generation, deadline) = if files.is_empty() {
             ("draft",0_i32,None)
         } else {

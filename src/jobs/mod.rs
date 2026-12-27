@@ -29,7 +29,20 @@ fn manifest_issues(expected: &Plugin, actual: &Plugin) -> Vec<Value> {
     .collect()
 }
 
-pub(crate) fn inspect_upload(expected: &Plugin, upload: &Upload) -> std::io::Result<Result<Vec<u8>, Vec<Value>>> {
+#[derive(Debug)]
+pub(crate) struct Inspected {
+    pub bytes: Vec<u8>,
+    preview: Option<ThemePreview>,
+}
+
+#[derive(Debug)]
+struct ThemePreview {
+    sha256: String,
+    author: String,
+    png: Vec<u8>,
+}
+
+pub(crate) fn inspect_upload(expected: &Plugin, upload: &Upload) -> std::io::Result<Result<Inspected, Vec<Value>>> {
     let meta = upload.path.symlink_metadata()?;
     if !meta.is_file() || !(1..=release::MAX_PACKAGE as i64).contains(&upload.size) || meta.len() != upload.size as u64
     {
@@ -42,13 +55,37 @@ pub(crate) fn inspect_upload(expected: &Plugin, upload: &Upload) -> std::io::Res
     if bytes.len() != upload.size as usize || release::sha256(&bytes) != upload.sha256 {
         return Ok(Err(vec![issue("sha256", "文件摘要与上传记录不一致")]));
     }
+    if upload.driver == "universal" {
+        let theme = match crate::theme_package::parse(&bytes) {
+            Ok(package) => package,
+            Err(reason) => return Ok(Err(vec![issue("package", &reason.to_string())])),
+        };
+        for (field, matches) in [
+            ("id", theme.id == expected.id),
+            ("name", theme.name == expected.name),
+            ("version", theme.version == expected.version),
+            ("description", theme.description == expected.description),
+        ] {
+            if !matches {
+                return Ok(Err(vec![issue(field, "主题清单与本次修订不一致")]));
+            }
+        }
+        return Ok(Ok(Inspected {
+            bytes,
+            preview: Some(ThemePreview {
+                sha256: upload.sha256.clone(),
+                author: theme.author,
+                png: theme.preview,
+            }),
+        }));
+    }
     let actual = match release::inspect_plugin(&bytes) {
         Ok(plugin) => plugin,
         Err(message) => return Ok(Err(vec![issue("package", &message)])),
     };
     let errors = manifest_issues(expected, &actual);
     if errors.is_empty() {
-        Ok(Ok(bytes))
+        Ok(Ok(Inspected { bytes, preview: None }))
     } else {
         Ok(Err(errors))
     }
@@ -90,27 +127,46 @@ pub(crate) fn candidate(catalog: &str, mut plugin: Plugin, uploads: &[Upload]) -
     Ok(bytes)
 }
 
-pub(crate) fn validate(
+fn validate(
     catalog: &str,
     plugin: Plugin,
     uploads: Vec<Upload>,
     digest_matches: bool,
-) -> std::io::Result<Value> {
+    theme: bool,
+) -> std::io::Result<(Value, Option<ThemePreview>)> {
+    let mut preview = None;
     let mut issues = Vec::new();
     let mut reports = Vec::new();
     let mut valid = true;
     for upload in &uploads {
-        let errors = inspect_upload(&plugin, upload)?.err().unwrap_or_default();
+        let errors = if (upload.driver == "universal") != theme {
+            vec![issue("driver", "插件类型与包不匹配")]
+        } else {
+            match inspect_upload(&plugin, upload)? {
+                Ok(checked) => {
+                    preview = checked.preview;
+                    Vec::new()
+                }
+                Err(errors) => errors,
+            }
+        };
         valid &= errors.is_empty();
         reports.push(json!({"driver":upload.driver,"ok":errors.is_empty(),"issues":errors}));
     }
     if !digest_matches {
         issues.push(issue("variant_set_sha256", "驱动包集合已改变，请重新提交修订"));
     }
-    if let Err(reason) = candidate(catalog, plugin, &uploads) {
+    if theme {
+        if uploads.len() != 1 {
+            issues.push(issue("driver", "主题必须有且仅有一个通用包"));
+        }
+    } else if let Err(reason) = candidate(catalog, plugin, &uploads) {
         issues.push(issue("catalog", &reason));
     }
-    Ok(json!({"ok":valid && issues.is_empty(),"variants":reports,"issues":issues}))
+    Ok((
+        json!({"ok":valid && issues.is_empty(),"variants":reports,"issues":issues}),
+        preview,
+    ))
 }
 
 use crate::models::{
@@ -190,17 +246,18 @@ impl ValidateRevision {
         let plugin = frozen(&rev.metadata, version);
         let snapshot_id = current.id;
         let permit = VALIDATIONS.acquire().await?;
-        let report = tokio::task::spawn_blocking(move || {
+        let theme = rev.metadata.is_theme();
+        let (report, preview) = tokio::task::spawn_blocking(move || {
             let _lease = permit;
-            validate(&current.catalog, plugin, uploads, digest_matches)
+            validate(&current.catalog, plugin, uploads, digest_matches, theme)
         })
         .await??;
         let state = if report["ok"] == true { "ready" } else { "invalid" };
-        finish(&self, state, Some(snapshot_id), report).await
+        finish(&self, state, Some(snapshot_id), report, preview).await
     }
 
     async fn failed(self, _error: &laravel::Error) -> laravel::Result<()> {
-        finish(&self, "interrupted", None, interruption()).await
+        finish(&self, "interrupted", None, interruption(), None).await
     }
 }
 
@@ -219,14 +276,20 @@ async fn lock_head(tx: &mut db::Transaction<'_>, id: u64) -> laravel::Result<boo
     .is_some())
 }
 
-async fn finish(job: &ValidateRevision, state: &str, snapshot_id: Option<u64>, report: Value) -> laravel::Result<()> {
+async fn finish(
+    job: &ValidateRevision,
+    state: &str,
+    snapshot_id: Option<u64>,
+    report: Value,
+    preview: Option<ThemePreview>,
+) -> laravel::Result<()> {
     let id = job.revision_id;
     let hash = &job.variant_set_sha256;
     let generation = job.dispatch_generation;
     let payload = report.to_string();
     db::transaction(async |tx| {
         if lock_head(tx, id).await? {
-            db::query!(
+            let changed = db::query!(
                 tx,
                 "UPDATE plugin_revisions SET state={state}, validation_snapshot_id={snapshot_id},
                 validation_report=CAST({payload} AS JSONB), next_dispatch_at=NULL
@@ -234,6 +297,18 @@ async fn finish(job: &ValidateRevision, state: &str, snapshot_id: Option<u64>, r
             )
             .update()
             .await?;
+            if changed == 1
+                && state == "ready"
+                && let Some(ThemePreview { sha256, author, png }) = preview
+            {
+                db::query!(
+                    tx,
+                    "INSERT INTO theme_previews(revision_id,sha256,author,png)
+                    VALUES ({id},{sha256},{author},{png})"
+                )
+                .statement()
+                .await?;
+            }
         }
         Ok(())
     })

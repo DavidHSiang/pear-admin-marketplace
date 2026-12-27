@@ -44,6 +44,7 @@ pub fn routes(route: &mut Router) {
                 route.post("/operations/withdrawals", operations::withdrawals::store);
                 route.get("/statistics", statistics::index);
                 route.get("/developer", developer::home);
+                route.get("/developer/theme-previews/{revision}", distribution::preview);
                 route.get("/developer/library", access::library);
                 route.get("/developer/library/{revision}/{driver}", distribution::restricted);
                 route.post("/developer/plugins/{plugin}/listing", access::update_listing);

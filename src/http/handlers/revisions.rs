@@ -41,7 +41,7 @@ pub mod versions {
         Params(plugin_id): Params<u64>,
         request: Request,
     ) -> laravel::Result<Redirect> {
-        revision::owned_plugin(&user, plugin_id).await?;
+        let plugin = revision::owned_plugin(&user, plugin_id).await?;
         let form: NewVersion = request.validate().await?;
         if form
             .version
@@ -49,6 +49,9 @@ pub mod versions {
             .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
         {
             invalid!(version => "版本号必须为单行文本。");
+        }
+        if plugin.kind == "theme" && (form.version.len() > 64 || semver::Version::parse(&form.version).is_err()) {
+            invalid!(version => "请使用语义化版本号，例如 1.0.0。");
         }
         let changelog = form.changelog.unwrap_or_default();
         validate_changelog(&changelog)?;
@@ -132,7 +135,10 @@ pub async fn store(
         .into_iter()
         .flat_map(|s| s.split(','))
         .collect();
-    if keep.iter().any(|driver| !DRIVERS.contains(driver)) {
+    if keep
+        .iter()
+        .any(|driver| *driver != "universal" && !DRIVERS.contains(driver))
+    {
         invalid!(keep => "请选择有效的数据库。");
     }
     let upload = match (form.driver, form.package) {
@@ -185,7 +191,10 @@ async fn save_upload(
     package: UploadedFile,
     notes: String,
 ) -> laravel::Result<UploadedVariant> {
-    if !DRIVERS.contains(&driver.as_str()) {
+    if driver == "universal" && package.size() > 8388608 {
+        invalid!(package => "主题包不能超过 8 MiB。");
+    }
+    if driver != "universal" && !DRIVERS.contains(&driver.as_str()) {
         invalid!(driver => "请选择 PostgreSQL、MySQL 或 SQLite。");
     }
     if notes.contains('\0') {

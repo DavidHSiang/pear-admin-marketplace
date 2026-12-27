@@ -2,15 +2,16 @@ import { Form, Link } from '@inertiajs/react';
 import { useState } from 'react';
 import { DeveloperShell, Logout, Notice, focusError } from '@/components/developer/DeveloperShell';
 import { PortalHeader, type PortalUser } from '@/components/developer/PortalHeader';
-import { Digest, VariantSummary } from '@/components/developer/RevisionSummary';
+import { Digest, VariantSummary, ThemePreview } from '@/components/developer/RevisionSummary';
 import { ValidationReport } from '@/components/developer/ValidationReport';
 import { Icon, PluginIcon } from '@/components/marketplace/Icons';
-import { categories, drivers, formatSize, type Driver, type Plugin } from '@/marketplace/catalog';
+import { categories, formatSize, type Plugin, type Package } from '@/marketplace/catalog';
 import { accessLabel, type PluginAccess } from '@/marketplace/access';
-import type { Revision } from '@/types/revision';
+import { variants as drivers, type VariantKey as Driver, type Revision } from '@/types/revision';
 import '../../css/reviews.css';
 
 type ReviewItem = PluginAccess & {
+    kind: 'theme' | 'plugin';
     id: number;
     revision_no: number;
     version_id: number;
@@ -23,7 +24,7 @@ type ReviewItem = PluginAccess & {
 };
 type ReviewDetail = ReviewItem & {
     revision: Revision;
-    current: Plugin | null;
+    current: (Plugin & { downloads: Partial<Record<Driver, Package>> }) | null;
     preview: { generation: number; catalog_sha256: string | null; count: number; bytes: number; issues: string[] };
 };
 type ReviewsProps = { user: PortalUser; status: string | null; queue: ReviewItem[]; detail: ReviewDetail | null };
@@ -47,7 +48,7 @@ function Queue({ items }: { items: ReviewItem[] }) {
                         <span>插件</span>
                         <span>版本</span>
                         <span>作者</span>
-                        <span>数据库</span>
+                        <span>安装包</span>
                         <span>送审时间</span>
                     </div>
                     {items.map((item) => (
@@ -85,10 +86,14 @@ function Changes({ item }: { item: ReviewDetail }) {
     const rows = [
         ['版本号', live?.version, item.version],
         ['名称', live?.name, draft.name],
-        ['分类', live && categories[live.category], categories[draft.category]],
-        ['默认启用', live && enabled(live.default_enabled), enabled(draft.default_enabled)],
-        ['必需依赖', live && deps(live.required), deps(draft.required)],
-        ['可选依赖', live && deps(live.optional), deps(draft.optional)],
+        ...(item.kind === 'theme'
+            ? []
+            : [
+                  ['分类', live && categories[live.category], categories[draft.category]],
+                  ['默认启用', live && enabled(live.default_enabled), enabled(draft.default_enabled)],
+                  ['必需依赖', live && deps(live.required), deps(draft.required)],
+                  ['可选依赖', live && deps(live.optional), deps(draft.optional)],
+              ]),
         ['插件介绍', live?.description, draft.description],
     ];
     return (
@@ -135,7 +140,8 @@ function Packages({ item }: { item: ReviewDetail }) {
     const { current, revision } = item;
     return (
         <section className="dev-panel review-packages">
-            <h2>数据库安装包</h2>
+            <h2>{item.kind === 'theme' ? '主题安装包' : '数据库安装包'}</h2>
+            {item.kind === 'theme' && <ThemePreview id={item.id} name={item.name} />}
             <Digest value={revision.variant_set_sha256} label="整组 SHA-256" />
             {(Object.keys(drivers) as Driver[]).map((driver) => {
                 const previous = current?.downloads[driver];
@@ -189,14 +195,19 @@ function Publication({ item }: { item: ReviewDetail }) {
     }
     return (
         <div className="preview">
-            {item.access === 'free' ? (
+            {item.kind === 'theme' && item.access === 'free' ? (
+                <p>上架期间可从主题市场下载。</p>
+            ) : item.access === 'free' ? (
                 <p>
                     发布后目录 · {preview.count} 个插件 · {formatSize(preview.bytes)}
                 </p>
             ) : (
                 <p>上架后展示售价，暂未开放购买。</p>
             )}
-            <Digest value={digest} label={item.access === 'free' ? '目录 SHA-256' : '审核摘要 SHA-256'} />
+            <Digest
+                value={digest}
+                label={item.kind !== 'theme' && item.access === 'free' ? '目录 SHA-256' : '审核摘要 SHA-256'}
+            />
             {confirming ? (
                 <Form
                     action={path + '/publications'}

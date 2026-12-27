@@ -1,11 +1,13 @@
 import { usePage } from '@inertiajs/react';
 import { DeveloperShell, Logout } from '@/components/developer/DeveloperShell';
 import { PortalHeader, type PortalUser } from '@/components/developer/PortalHeader';
-import { Digest } from '@/components/developer/RevisionSummary';
+import { Digest, ThemePreview } from '@/components/developer/RevisionSummary';
 import { accessLabel } from '@/marketplace/access';
-import { drivers, formatSize, type Driver } from '@/marketplace/catalog';
+import { formatSize } from '@/marketplace/catalog';
+import { variants as drivers, type VariantKey as Driver } from '@/types/revision';
 
 type AuthorizedPlugin = {
+    kind: 'theme' | 'plugin';
     plugin_key: string;
     name: string;
     version: string;
@@ -25,6 +27,7 @@ function Authorized({ plugin }: { plugin: AuthorizedPlugin }) {
     return (
         <section className="dev-panel">
             <h2>{plugin.name}</h2>
+            {plugin.kind === 'theme' && <ThemePreview id={plugin.revision_id} name={plugin.name} />}
             <p className="hint">
                 {plugin.plugin_key} · v{plugin.version} · {accessLabel(plugin)}
             </p>

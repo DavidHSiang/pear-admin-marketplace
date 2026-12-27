@@ -4,7 +4,7 @@ import { DeveloperShell, Logout, Notice, focusError } from '@/components/develop
 import { PortalHeader, type PortalUser } from '@/components/developer/PortalHeader';
 import { DateFields } from '@/components/developer/DateFields';
 import { Digest } from '@/components/developer/RevisionSummary';
-import { drivers, type Driver } from '@/marketplace/catalog';
+import { variants as drivers, type VariantKey as Driver } from '@/types/revision';
 import '../../css/operations.css';
 
 type Mode = 'delist' | 'withdraw';
@@ -43,6 +43,7 @@ const actions: Record<string, string> = {
     submitted: '投稿送审',
     returned: '退回修改',
     published: '发布',
+    theme_published: '发布主题',
     restricted_published: '发布官方付费插件',
     activated: '激活目录',
     initialized: '初始化禁用记录',

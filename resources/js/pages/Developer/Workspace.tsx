@@ -67,6 +67,7 @@ export default function Workspace({
                                     <span>
                                         {item.name}
                                         <code>{item.plugin_key}</code>
+                                        {item.kind === 'theme' && <span className="access-label">主题</span>}
                                         {item.access !== 'free' && (
                                             <span className="access-label">{accessLabel(item)}</span>
                                         )}

@@ -1,4 +1,7 @@
-import type { Category, Driver } from '@/marketplace/catalog';
+import { drivers, type Category } from '@/marketplace/catalog';
+
+export const variants = { ...drivers, universal: '通用主题' } as const;
+export type VariantKey = keyof typeof variants;
 
 export const states = {
     draft: '草稿',
@@ -12,9 +15,9 @@ export const states = {
     superseded: '已替换',
 } as const;
 
-export type Variant = { driver: Driver; size: number; sha256: string; notes: string };
+export type Variant = { driver: VariantKey; size: number; sha256: string; notes: string };
 export type Issue = { field: string; reason: string };
-export type Report = { ok: boolean; issues: Issue[]; variants: { driver: Driver; ok: boolean; issues: Issue[] }[] };
+export type Report = { ok: boolean; issues: Issue[]; variants: { driver: VariantKey; ok: boolean; issues: Issue[] }[] };
 
 export type Revision = {
     id: number;
@@ -23,6 +26,7 @@ export type Revision = {
     parent_revision_id: number | null;
     author_id: number;
     metadata: {
+        kind?: 'theme';
         id: string;
         name: string;
         category: Category;

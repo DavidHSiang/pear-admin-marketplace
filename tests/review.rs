@@ -79,6 +79,9 @@ impl Author {
     }
 
     fn source(&self, version: &str) -> Vec<u8> {
+        if self.plugin.kind == "theme" {
+            return themes::bundle(&self.plugin.plugin_key, version, None);
+        }
         let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
         let key = &self.plugin.plugin_key;
         zip.start_file(format!("{key}/src/mod.rs"), SimpleFileOptions::default())
@@ -1137,3 +1140,6 @@ async fn private_revisions_are_hidden_and_preserved_when_an_official_loses_acces
         .assert_redirect_to(&workspace);
     Ok(())
 }
+
+#[path = "review/themes.rs"]
+mod themes;

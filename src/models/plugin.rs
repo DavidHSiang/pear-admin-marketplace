@@ -21,6 +21,8 @@ pub struct Plugin {
     pub optional: Json<Vec<String>>,
     pub default_enabled: bool,
     #[default]
+    pub kind: String,
+    #[default]
     pub access: String,
     #[default]
     pub price_cents: i64,
