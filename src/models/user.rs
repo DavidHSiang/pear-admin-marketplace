@@ -22,6 +22,14 @@ pub struct User {
 }
 
 impl User {
+    pub async fn can_publish_paid(&self) -> laravel::Result<bool> {
+        let id = self.id;
+        Ok(laravel::db::query!("SELECT id FROM paid_publishers WHERE id={id}")
+            .scalar::<u64>()
+            .await?
+            .is_some())
+    }
+
     pub fn is_reviewer(&self) -> bool {
         self.email_verified_at.is_some() && self.role == "reviewer"
     }

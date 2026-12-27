@@ -1,8 +1,8 @@
-import { Form, router } from '@inertiajs/react';
+import { Form, Link, router } from '@inertiajs/react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { states, type Version } from '@/types/revision';
+import type { Version } from '@/types/revision';
 import { focusError, Notice } from './DeveloperShell';
-import { RevisionHistory, RevisionMeta, RevisionContents } from './RevisionSummary';
+import { RevisionHistory, RevisionMeta, RevisionContents, revisionLabel } from './RevisionSummary';
 import { RevisionEditor } from './RevisionEditor';
 import { ValidationReport } from './ValidationReport';
 
@@ -108,7 +108,7 @@ function useRevisionStatus(revisionId: number | undefined, pending: boolean) {
             return false;
         };
         router.reload({
-            only: ['versions'],
+            only: ['versions', 'plugin', 'user', 'can_publish_paid'],
             onStart: () => setBusy(true),
             onFinish: () => setBusy(false),
             onSuccess: () => setFailed(undefined),
@@ -119,7 +119,17 @@ function useRevisionStatus(revisionId: number | undefined, pending: boolean) {
     return { busy, setBusy, refresh, refreshFailed: !!revisionId && failed === revisionId };
 }
 
-export function Versions({ pluginId, versions }: { pluginId: number; versions: Version[] }) {
+export function Versions({
+    pluginId,
+    versions,
+    personal,
+    readOnly,
+}: {
+    pluginId: number;
+    versions: Version[];
+    personal: boolean;
+    readOnly: boolean;
+}) {
     const [creating, setCreating] = useState(false);
     const [selected, setSelected] = useState<number>();
     const current = versions.find((version) => version.id === selected) ?? versions[0];
@@ -130,6 +140,7 @@ export function Versions({ pluginId, versions }: { pluginId: number; versions: V
     );
     const path = '/developer/plugins/' + pluginId + '/versions';
     const canEdit =
+        !readOnly &&
         head &&
         !current.published_revision_id &&
         ['draft', 'pending', 'ready', 'invalid', 'interrupted', 'returned'].includes(head.state);
@@ -141,7 +152,7 @@ export function Versions({ pluginId, versions }: { pluginId: number; versions: V
             <section className="dev-panel versions">
                 <div className="panel-heading">
                     <h2>{creating ? '新建版本' : '插件版本'}</h2>
-                    {!creating && (
+                    {!creating && !readOnly && (
                         <button
                             type="button"
                             className={current ? 'secondary' : 'primary'}
@@ -178,8 +189,11 @@ export function Versions({ pluginId, versions }: { pluginId: number; versions: V
                             </select>
                             <span>修订 {head.revision_no}</span>
                             <strong aria-live="polite" className={'state ' + head.state}>
-                                {states[head.state]}
+                                {revisionLabel(head, personal)}
                             </strong>
+                            {personal && head.state === 'published' && (
+                                <Link href="/developer/library">前往个人插件库 →</Link>
+                            )}
                             <button type="button" disabled={busy} onClick={refresh}>
                                 刷新状态
                             </button>
@@ -189,6 +203,7 @@ export function Versions({ pluginId, versions }: { pluginId: number; versions: V
                         <RevisionMeta revision={head} />
                         {canEdit ? (
                             <RevisionEditor
+                                personal={personal}
                                 busy={busy}
                                 setBusy={setBusy}
                                 key={current.id}
@@ -196,14 +211,14 @@ export function Versions({ pluginId, versions }: { pluginId: number; versions: V
                                 path={path + '/' + current.id + '/revisions'}
                             />
                         ) : (
-                            <RevisionContents revision={head} />
+                            <RevisionContents revision={head} personal={personal} />
                         )}
                     </>
                 ) : (
-                    <p className="hint">还没有版本。先保存版本号，再按项目数据库上传插件包。</p>
+                    <p className="hint">还没有版本。{!readOnly && '先保存版本号，再按项目数据库上传插件包。'}</p>
                 )}
             </section>
-            {!creating && current && <RevisionHistory revisions={current.revisions} />}
+            {!creating && current && <RevisionHistory revisions={current.revisions} personal={personal} />}
         </>
     );
 }

@@ -88,11 +88,17 @@ export function ReturnReason({ reason }: { reason: string | null }) {
     );
 }
 
-export function RevisionContents({ revision }: { revision: Revision }) {
+export function revisionLabel(revision: Revision, personal: boolean) {
+    if (personal && revision.state === 'published') return '已存入个人库';
+    if (personal && revision.state === 'ready') return '可存入个人库';
+    return states[revision.state];
+}
+
+export function RevisionContents({ revision, personal }: { revision: Revision; personal: boolean }) {
     return (
         <div className="history-body">
             <p className="long-copy">{revision.changelog || '未填写更新说明'}</p>
-            <Submission revision={revision} />
+            {!personal && <Submission revision={revision} />}
             <Digest label="整组 SHA-256" value={revision.variant_set_sha256} />
             {revision.variants.map((item) => (
                 <div key={item.driver}>
@@ -104,20 +110,20 @@ export function RevisionContents({ revision }: { revision: Revision }) {
     );
 }
 
-export function RevisionHistory({ revisions }: { revisions: Revision[] }) {
+export function RevisionHistory({ revisions, personal }: { revisions: Revision[]; personal: boolean }) {
     return (
         <section className="dev-panel revision-history">
             <h2>修订历史</h2>
             {revisions.map((revision) => (
                 <details key={revision.id}>
                     <summary>
-                        修订 {revision.revision_no} · {states[revision.state]} · {when(revision.created_at)}
+                        修订 {revision.revision_no} · {revisionLabel(revision, personal)} · {when(revision.created_at)}
                         <span>{revision.variants.map((item) => drivers[item.driver]).join('、') || '暂无安装包'}</span>
                     </summary>
                     <RevisionMeta revision={revision} />
                     <ValidationReport report={revision.validation_report} />
                     <ReturnReason reason={revision.return_reason} />
-                    <RevisionContents revision={revision} />
+                    <RevisionContents revision={revision} personal={personal} />
                 </details>
             ))}
         </section>

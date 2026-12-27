@@ -8,9 +8,9 @@ import { VariantSummary, ReturnReason } from './RevisionSummary';
 const driverKeys = Object.keys(drivers) as Driver[];
 const maxSize = 64 * 1024 * 1024;
 type Upload = { driver: Driver; file: File };
-type Props = { head: Revision; path: string; busy: boolean; setBusy: (busy: boolean) => void };
+type Props = { personal: boolean; head: Revision; path: string; busy: boolean; setBusy: (busy: boolean) => void };
 
-function ReviewControl({ head, path, busy, setBusy }: Props) {
+function ReviewControl({ head, path, busy, setBusy, personal }: Props) {
     const retry = head.state === 'interrupted';
     if (!retry && (head.state !== 'ready' || !head.variants.length || !head.validation_report?.ok)) return null;
     const action = path + '/' + head.id + (retry ? '/retries' : '/submissions');
@@ -31,14 +31,16 @@ function ReviewControl({ head, path, busy, setBusy }: Props) {
                         <p>
                             {retry
                                 ? '校验未完成，保留当前安装包重新校验。'
-                                : '本次提交包含 ' +
-                                  head.variants.map((item) => drivers[item.driver]).join('、') +
-                                  '，待审核期间不可修改。'}
+                                : personal
+                                  ? '存入后仅自己可见，当前版本不可修改。'
+                                  : '本次提交包含 ' +
+                                    head.variants.map((item) => drivers[item.driver]).join('、') +
+                                    '，待审核期间不可修改。'}
                         </p>
                         <Notice>{errors.revision_id}</Notice>
                     </div>
                     <button className="primary" type="submit" disabled={busy || processing}>
-                        {retry ? '重试校验' : '提交审核'}
+                        {retry ? '重试校验' : personal ? '存入个人库' : '提交审核'}
                     </button>
                 </>
             )}
@@ -46,7 +48,7 @@ function ReviewControl({ head, path, busy, setBusy }: Props) {
     );
 }
 
-export function RevisionEditor({ head, path, busy, setBusy }: Props) {
+export function RevisionEditor({ head, path, busy, setBusy, personal }: Props) {
     const [upload, setUpload] = useState<Upload>();
     const [feedback, setFeedback] = useState('');
     const [notes, setNotes] = useState('');
@@ -102,7 +104,16 @@ export function RevisionEditor({ head, path, busy, setBusy }: Props) {
 
     return (
         <>
-            {!changed && <ReviewControl key={head.id} head={head} path={path} busy={busy} setBusy={setBusy} />}
+            {!changed && (
+                <ReviewControl
+                    personal={personal}
+                    key={head.id}
+                    head={head}
+                    path={path}
+                    busy={busy}
+                    setBusy={setBusy}
+                />
+            )}
             <Form
                 action={path}
                 method="post"

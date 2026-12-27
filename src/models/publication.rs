@@ -50,10 +50,14 @@ pub(crate) async fn preview(
     submission: &RevisionHistory,
 ) -> laravel::Result<(Option<release::Plugin>, Preview)> {
     let active = active().await?;
-    let current = active
-        .as_ref()
-        .and_then(|s| release::validate_catalog(s.catalog.as_bytes()).ok())
-        .and_then(|c| c.plugins.into_iter().find(|plugin| plugin.id == item.plugin_key));
+    let current = if item.access == "free" {
+        active
+            .as_ref()
+            .and_then(|s| release::validate_catalog(s.catalog.as_bytes()).ok())
+            .and_then(|c| c.plugins.into_iter().find(|plugin| plugin.id == item.plugin_key))
+    } else {
+        restricted_current(item).await?
+    };
     let generation = active.as_ref().map_or(0, |s| s.generation);
     let result = match active {
         Some(base) => prepare(&base, item, submission, None).await,
@@ -62,7 +66,7 @@ pub(crate) async fn preview(
     let preview = match result {
         Ok(candidate) => Preview {
             generation,
-            catalog_sha256: Some(release::sha256(candidate.catalog.as_bytes())),
+            catalog_sha256: Some(preview_digest(item, candidate.catalog.as_bytes())),
             count: candidate.count,
             bytes: candidate.catalog.len(),
             issues: Vec::new(),
@@ -76,6 +80,45 @@ pub(crate) async fn preview(
         },
     };
     Ok((current, preview))
+}
+
+async fn restricted_current(item: &Item) -> laravel::Result<Option<release::Plugin>> {
+    let Some(id) = item.restricted_revision_id else {
+        return Ok(None);
+    };
+    let key = &item.plugin_key;
+    let (metadata, version) = db::query!(
+        "SELECT r.metadata,v.version FROM plugin_revisions r
+         JOIN plugin_versions v ON v.id=r.version_id AND v.published_revision_id=r.id
+         JOIN plugins p ON p.id=v.plugin_id
+         WHERE r.id={id} AND r.state='published' AND p.plugin_key={key}"
+    )
+    .select_one_as::<(db::Json<revision::Metadata>, String)>()
+    .await?
+    .ok_or_else(|| laravel::Error::msg("未找到已发布的受限版本"))?;
+    let mut plugin = jobs::frozen(&metadata, version);
+    for variant in revision::variants(id).await? {
+        let driver = variant.driver;
+        plugin.downloads.insert(
+            driver.clone(),
+            release::Download {
+                file: format!("/developer/library/{id}/{driver}"),
+                size: variant.size as usize,
+                sha256: variant.sha256,
+            },
+        );
+    }
+    Ok(Some(plugin))
+}
+
+fn preview_digest(item: &Item, catalog: &[u8]) -> String {
+    let digest = release::sha256(catalog);
+    if item.access == "free" {
+        return digest;
+    }
+    // A restricted replacement does not advance the public generation.
+    let previous = item.restricted_revision_id.unwrap_or_default();
+    release::sha256(format!("{}:{}:{previous}:{digest}", item.access, item.price_cents).as_bytes())
 }
 
 fn intact(submission: &RevisionHistory) -> bool {
@@ -110,6 +153,53 @@ async fn destinations_available(tx: &mut db::Transaction<'_>, plugin: &release::
         }
     }
     Ok(true)
+}
+
+async fn verify_candidate(
+    tx: &mut db::Transaction<'_>,
+    base: &Active,
+    key: &str,
+    restricted: bool,
+    parsed: &release::Catalog,
+) -> laravel::Result<bool> {
+    let id = base.id;
+    if db::query!(
+        tx,
+        "SELECT generation FROM current_snapshot WHERE id=1 AND snapshot_id={id} FOR SHARE"
+    )
+    .scalar::<u64>()
+    .await?
+        != Some(base.generation)
+    {
+        return Err(laravel::Error::msg("目录已变化"));
+    }
+    let active = db::query!(tx, "SELECT * FROM snapshots WHERE id={id}")
+        .select_one_as::<snapshot::Snapshot>()
+        .await?
+        .ok_or_else(|| laravel::Error::msg("缺少当前快照"))?;
+    if active.catalog_sha256 != base.catalog_sha256 {
+        return Err(laravel::Error::msg("快照目录摘要已变化"));
+    }
+    snapshot::verify_registration(tx, &active).await?;
+    snapshot::ensure_enabled(tx, parsed).await?;
+    // Public identities keep serving historical downloads even after delisting.
+    if restricted
+        && db::query!(
+            tx,
+            "SELECT EXISTS (SELECT FROM package_identities WHERE plugin_key={key})"
+        )
+        .scalar::<bool>()
+        .await?
+            != Some(false)
+    {
+        return Ok(false);
+    }
+    let candidate = parsed
+        .plugins
+        .iter()
+        .find(|p| p.id == key)
+        .ok_or_else(|| laravel::Error::msg("缺少候选插件"))?;
+    destinations_available(tx, candidate).await
 }
 
 async fn prepare(
@@ -149,38 +239,15 @@ async fn prepare(
     if let Some(confirmed) = confirmation
         && (confirmed.generation != base.generation
             || confirmed.variant_set_sha256 != revision.variant_set_sha256
-            || confirmed.catalog_sha256 != release::sha256(&bytes))
+            || confirmed.catalog_sha256 != preview_digest(item, &bytes))
     {
         return Err("预览已过期。".into());
     }
     let parsed = release::validate_catalog(&bytes)?;
     let count = parsed.plugins.len();
-    let eligible = db::transaction(async |tx| {
-        let id = base.id;
-        if db::query!(
-            tx,
-            "SELECT generation FROM current_snapshot WHERE id=1 AND snapshot_id={id} FOR SHARE"
-        )
-        .scalar::<u64>()
-        .await?
-            != Some(base.generation)
-        {
-            return Err(laravel::Error::msg("目录已变化"));
-        }
-        let active = db::query!(tx, "SELECT * FROM snapshots WHERE id={id}")
-            .select_one_as::<snapshot::Snapshot>()
-            .await?
-            .ok_or_else(|| laravel::Error::msg("缺少当前快照"))?;
-        snapshot::verify_registration(tx, &active).await?;
-        snapshot::ensure_enabled(tx, &parsed).await?;
-        let candidate = parsed
-            .plugins
-            .iter()
-            .find(|p| p.id == item.plugin_key)
-            .ok_or_else(|| laravel::Error::msg("缺少候选插件"))?;
-        destinations_available(tx, candidate).await
-    })
-    .await;
+    let eligible =
+        db::transaction(async |tx| verify_candidate(tx, base, &item.plugin_key, item.access != "free", &parsed).await)
+            .await;
     if matches!(eligible, Ok(false)) {
         return Err("候选包路径已绑定不同内容或插件身份，请重新送审。".into());
     }
@@ -190,14 +257,7 @@ async fn prepare(
     let permit = PREFLIGHTS.acquire().await.map_err(|_| "暂时无法校验，请重试。")?;
     task::spawn_blocking(move || {
         let _permit = permit;
-        for upload in &uploads {
-            let Ok(Ok(bytes)) = jobs::inspect_upload(&expected, upload) else {
-                return Err(format!("{} 送审包无法读取或校验失败。", upload.driver));
-            };
-            if stage {
-                snapshot::store_blob(&upload.sha256, &bytes).map_err(|_| "未通过私有包回读校验。".to_owned())?;
-            }
-        }
+        inspect_uploads(&expected, &uploads, stage)?;
         for download in parsed
             .plugins
             .iter()
@@ -217,6 +277,18 @@ async fn prepare(
         catalog: String::from_utf8(bytes).map_err(|_| "目录编码错误。")?,
         count,
     })
+}
+
+fn inspect_uploads(expected: &release::Plugin, uploads: &[jobs::Upload], stage: bool) -> Result<(), String> {
+    for upload in uploads {
+        let Ok(Ok(bytes)) = jobs::inspect_upload(expected, upload) else {
+            return Err(format!("{} 安装包无法读取或校验失败。", upload.driver));
+        };
+        if stage {
+            snapshot::store_blob(&upload.sha256, &bytes).map_err(|_| "未通过私有包回读校验。".to_owned())?;
+        }
+    }
+    Ok(())
 }
 
 fn verify_retained(download: &release::Download) -> laravel::Result<bool> {
@@ -246,6 +318,104 @@ use super::{
 };
 use laravel::validation::invalid;
 
+pub(crate) async fn save_private(
+    user: &User,
+    plugin_id: u64,
+    version_id: u64,
+    revision_id: u64,
+) -> laravel::Result<()> {
+    let plugin = revision::owned_plugin(user, plugin_id).await?;
+    laravel::abort_unless(plugin.access == "private" && version_id <= i64::MAX as u64, 404)?;
+    let version = revision::PluginVersion::find_or_fail(version_id).await?;
+    laravel::abort_unless(version.plugin_id == plugin_id, 404)?;
+    if version.head_revision_id != Some(revision_id) || version.published_revision_id.is_some() {
+        invalid!(revision_id => "当前修订已变更或已保存，请刷新后核对。");
+    }
+    let head = revision::PluginRevision::find_or_fail(revision_id).await?;
+    laravel::abort_unless(head.author_id == user.id && head.version_id == version_id, 404)?;
+    let ready = RevisionHistory {
+        revision: head,
+        variants: revision::variants(revision_id).await?,
+    };
+    if ready.revision.state != "ready" || ready.revision.metadata.id != plugin.plugin_key || !intact(&ready) {
+        invalid!(revision_id => "请先完成当前修订的安装包校验。");
+    }
+    let Some(base) = active().await? else {
+        invalid!(revision_id => "没有已激活目录，暂时无法保存。");
+    };
+    let expected = jobs::frozen(&ready.revision.metadata, version.version.clone());
+    let uploads = jobs::files(&ready.variants)?;
+    let Ok(parsed) =
+        jobs::candidate(&base.catalog, expected.clone(), &uploads).and_then(|bytes| release::validate_catalog(&bytes))
+    else {
+        invalid!(revision_id => "当前目录与插件不兼容，请核对依赖。");
+    };
+    // Read and verify all bytes before taking any row locks.
+    let permit = PREFLIGHTS.acquire().await?;
+    let result = task::spawn_blocking(move || {
+        let _permit = permit;
+        inspect_uploads(&expected, &uploads, true)
+    })
+    .await?;
+    if let Err(reason) = result {
+        invalid!(revision_id => reason);
+    }
+
+    db::transaction(async |tx| {
+        let key = &plugin.plugin_key;
+        if !matches!(verify_candidate(tx, &base, key, true, &parsed).await, Ok(true)) {
+            invalid!(revision_id => "目录或安装包状态已变化，请重新校验。");
+        }
+        let (_, head) = revision::locked_head(user, plugin_id, version_id, revision_id).await?;
+        let variants = db::query!(
+            tx,
+            "SELECT * FROM revision_variants WHERE revision_id={revision_id} ORDER BY driver FOR SHARE"
+        )
+        .select_as::<RevisionVariant>()
+        .await?;
+        if head.state != "ready"
+            || head.metadata.0 != ready.revision.metadata.0
+            || head.variant_set_sha256 != ready.revision.variant_set_sha256
+            || !intact(&RevisionHistory {
+                revision: head,
+                variants,
+            })
+        {
+            invalid!(revision_id => "当前修订或校验结果已变化，请重新校验。");
+        }
+        let owner = user.id;
+        let previous = plugin.restricted_revision_id;
+        let number = &version.version;
+        let changed = db::query!(
+            tx,
+            "UPDATE plugins SET restricted_revision_id={revision_id}
+             WHERE id={plugin_id} AND owner_id={owner} AND access='private' AND price_cents=0 AND plugin_key={key}
+             AND restricted_revision_id IS NOT DISTINCT FROM {previous}
+             AND EXISTS (SELECT FROM plugin_versions WHERE id={version_id} AND version={number})"
+        )
+        .update()
+        .await?;
+        if changed != 1 {
+            invalid!(revision_id => "插件或当前版本已变化，请刷新后核对。");
+        }
+        mark_published(tx, version_id, revision_id).await
+    })
+    .await
+}
+
+async fn mark_published(tx: &mut db::Transaction<'_>, version_id: u64, id: u64) -> laravel::Result<()> {
+    db::query!(tx, "UPDATE plugin_revisions SET state='published' WHERE id={id}")
+        .update()
+        .await?;
+    db::query!(
+        tx,
+        "UPDATE plugin_versions SET published_revision_id={id} WHERE id={version_id}"
+    )
+    .update()
+    .await?;
+    Ok(())
+}
+
 pub(crate) struct Confirmation {
     pub generation: u64,
     pub variant_set_sha256: String,
@@ -263,33 +433,89 @@ pub(crate) async fn publish(user: &User, id: u64, confirmed: Confirmation) -> la
     let Ok(candidate) = prepare(&base, &item, &submission, Some(&confirmed)).await else {
         invalid!(preview=>"预览已过期或安装包校验失败，请重新预览。");
     };
-    db::transaction(async |tx|{
-        let locked=review::lock_submission(tx,user.id,id).await?;
-        if locked.active!=Some(base.id) || locked.generation!=base.generation || locked.version.version!=item.version
-            || locked.submission.metadata.0!=submission.revision.metadata.0 || locked.submission.variant_set_sha256!=confirmed.variant_set_sha256 {
+    db::transaction(async |tx| {
+        let locked = review::lock_submission(tx, user.id, id).await?;
+        if locked.active != Some(base.id)
+            || locked.generation != base.generation
+            || locked.version.version != item.version
+            || locked.access != item.access
+            || locked.price_cents != item.price_cents
+            || locked.restricted_revision_id != item.restricted_revision_id
+            || locked.submission.metadata.0 != submission.revision.metadata.0
+            || locked.submission.variant_set_sha256 != confirmed.variant_set_sha256
+        {
             invalid!(preview=>"修订或目录已变化，请重新预览。");
         }
-        let variants=db::query!(tx,"SELECT * FROM revision_variants WHERE revision_id={id} ORDER BY driver FOR SHARE")
-            .select_as::<RevisionVariant>().await?;
-        if !intact(&RevisionHistory{revision:locked.submission,variants}) {
+        let variants = db::query!(
+            tx,
+            "SELECT * FROM revision_variants WHERE revision_id={id} ORDER BY driver FOR SHARE"
+        )
+        .select_as::<RevisionVariant>()
+        .await?;
+        if !intact(&RevisionHistory {
+            revision: locked.submission,
+            variants,
+        }) {
             invalid!(preview=>"送审包或校验报告已变化，请重新送审。");
         }
-        let snapshot_id=match snapshot::write_catalog(tx,&candidate.catalog,Some(id)).await{
-            Ok(snapshot_id)=>snapshot_id,
-            Err(error)=>{
-                laravel::report(error);
-                invalid!(preview=>"目录、包身份或禁用状态已变化，请重新预览。");
+        let version_id = locked.version.id;
+        mark_published(tx, version_id, id).await?;
+        let mut details = serde_json::json!({
+            "variant_set_sha256": confirmed.variant_set_sha256,
+            "version_id": version_id,
+            "plugin_key": item.plugin_key,
+            "version": item.version,
+        });
+        let (action, snapshot_id, generation) = match (locked.access.as_str(), locked.price_cents) {
+            ("free", 0) if locked.restricted_revision_id.is_none() => {
+                let snapshot_id = match snapshot::write_catalog(tx, &candidate.catalog, Some(id)).await {
+                    Ok(snapshot_id) => snapshot_id,
+                    Err(error) => {
+                        laravel::report(error);
+                        invalid!(preview=>"目录、包身份或禁用状态已变化，请重新预览。");
+                    }
+                };
+                details["catalog_sha256"] = confirmed.catalog_sha256.into();
+                ("published", snapshot_id, snapshot::switch(tx, snapshot_id).await?)
             }
+            ("paid", 1..=99_999_999) => {
+                let parsed = release::validate_catalog(candidate.catalog.as_bytes()).map_err(laravel::Error::msg)?;
+                if !matches!(
+                    verify_candidate(tx, &base, &item.plugin_key, true, &parsed).await,
+                    Ok(true)
+                ) {
+                    invalid!(preview=>"目录、包身份或禁用状态已变化，请重新预览。");
+                }
+                let plugin_id = locked.version.plugin_id;
+                db::query!(
+                    tx,
+                    "UPDATE plugins SET restricted_revision_id={id} WHERE id={plugin_id}"
+                )
+                .update()
+                .await?;
+                details["access"] = locked.access.into();
+                details["price_cents"] = locked.price_cents.into();
+                details["previous_revision_id"] = locked.restricted_revision_id.into();
+                details["preview_sha256"] = confirmed.catalog_sha256.into();
+                ("restricted_published", base.id, locked.generation)
+            }
+            _ => invalid!(preview=>"插件的访问方式或价格无效，无法发布。"),
         };
-        let version_id=locked.version.id;
-        db::query!(tx,"UPDATE plugin_revisions SET state='published' WHERE id={id}").update().await?;
-        db::query!(tx,"UPDATE plugin_versions SET published_revision_id={id} WHERE id={version_id}").update().await?;
-        let generation=snapshot::switch(tx,snapshot_id).await?;
-        review::record(tx,Audit{
-            actor_id:Some(user.id),actor:locked.reviewer.name,action:"published".into(),reason:"审核通过并发布".into(),
-            revision_id:Some(id),from_snapshot_id:locked.active,to_snapshot_id:Some(snapshot_id),generation,
-            details:serde_json::json!({"variant_set_sha256":confirmed.variant_set_sha256,"catalog_sha256":confirmed.catalog_sha256,
-            "version_id":version_id,"plugin_key":item.plugin_key,"version":item.version}),
-        }).await
-    }).await
+        review::record(
+            tx,
+            Audit {
+                actor_id: Some(user.id),
+                actor: locked.reviewer.name,
+                action: action.into(),
+                reason: "审核通过并发布".into(),
+                revision_id: Some(id),
+                from_snapshot_id: locked.active,
+                to_snapshot_id: Some(snapshot_id),
+                generation,
+                details,
+            },
+        )
+        .await
+    })
+    .await
 }

@@ -17,12 +17,20 @@ export type Plugin = {
 export type Catalog = { format: 1; plugins: Plugin[]; connector?: Package & Pick<Plugin, 'name' | 'id' | 'version'> };
 export type Filters = { q: string; category: Category | ''; db: Driver | '' };
 
-export function filterPlugins(plugins: Plugin[], { q, category, db }: Filters) {
+export type Offer = Pick<Plugin, 'name' | 'version' | 'description' | 'category'> & {
+    plugin_key: string;
+    drivers: Driver[];
+    price_cents: number;
+};
+export type Listing = Plugin | (Offer & { id: string });
+
+export function filterPlugins(free: Plugin[], { q, category, db }: Filters, offers: Offer[] = []) {
+    const plugins: Listing[] = [...free, ...offers.map((offer) => ({ ...offer, id: offer.plugin_key }))];
     const search = q.trim().toLowerCase();
     return plugins.filter(
         (plugin) =>
             (!category || plugin.category === category) &&
-            (!db || plugin.downloads[db]) &&
+            (!db || ('downloads' in plugin ? plugin.downloads[db] : plugin.drivers.includes(db))) &&
             (!search ||
                 [plugin.name, plugin.id, plugin.description].some((value) => value.toLowerCase().includes(search))),
     );

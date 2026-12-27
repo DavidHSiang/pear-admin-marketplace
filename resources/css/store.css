@@ -349,6 +349,15 @@
             box-shadow: 0 5px 18px #103f3210;
         }
     }
+    .offer-price,
+    .store-facts strong {
+        color: var(--green);
+        font-variant-numeric: tabular-nums;
+    }
+    .offer-price {
+        font-size: 24px;
+        font-weight: 700;
+    }
     .store-facts {
         display: flex;
         justify-content: space-between;

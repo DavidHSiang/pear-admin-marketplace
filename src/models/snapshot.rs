@@ -268,7 +268,7 @@ pub async fn verify_snapshot(tx: &mut db::Transaction<'_>, snapshot: &Snapshot) 
     .await?
 }
 
-fn verified_bytes(file: &release::Download) -> laravel::Result<Vec<u8>> {
+pub(crate) fn verified_bytes(file: &release::Download) -> laravel::Result<Vec<u8>> {
     let hash = file.sha256.to_ascii_lowercase();
     let path = blob_path(&hash)?;
     if !path

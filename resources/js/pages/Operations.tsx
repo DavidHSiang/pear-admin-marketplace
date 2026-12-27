@@ -43,6 +43,7 @@ const actions: Record<string, string> = {
     submitted: '投稿送审',
     returned: '退回修改',
     published: '发布',
+    restricted_published: '发布官方付费插件',
     activated: '激活目录',
     initialized: '初始化禁用记录',
     delisted: '下架',

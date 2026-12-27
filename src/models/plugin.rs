@@ -20,6 +20,14 @@ pub struct Plugin {
     pub required: Json<Vec<String>>,
     pub optional: Json<Vec<String>>,
     pub default_enabled: bool,
+    #[default]
+    pub access: String,
+    #[default]
+    pub price_cents: i64,
+    #[default]
+    pub listed: bool,
+    #[serde(skip)]
+    pub restricted_revision_id: Option<u64>,
     #[serde(skip)]
     pub created_at: Timestamp,
     #[serde(skip)]
@@ -47,8 +55,11 @@ impl PluginPolicy {
     pub fn view(user: &User, plugin: &Plugin) -> Access {
         Self::owned_by(user, plugin)
     }
-    pub fn update(user: &User, plugin: &Plugin) -> Access {
-        Self::owned_by(user, plugin)
+    pub async fn update(user: &User, plugin: &Plugin) -> laravel::Result<Access> {
+        if plugin.access == "paid" && !user.can_publish_paid().await? {
+            return Ok(Access::deny_as_not_found());
+        }
+        Ok(Self::owned_by(user, plugin))
     }
 }
 

@@ -9,7 +9,7 @@ use std::{fs::File, io::Read};
 use tokio::sync::{Semaphore, SemaphorePermit};
 
 use crate::{
-    models::{snapshot, withdrawal},
+    models::{User, access, snapshot, withdrawal},
     release::{DRIVERS, MAX_PACKAGE},
 };
 
@@ -46,7 +46,7 @@ pub async fn show(request: Request) -> laravel::Result<Response> {
     let Some(package) = snapshot::package(path).await? else {
         return Ok(unavailable(StatusCode::NOT_FOUND));
     };
-    let verified = verified_package(&package).await;
+    let verified = verified_package(package.size, &package.sha256).await;
     let count = request.method() == Method::GET && verified.is_some();
     let allowed = laravel::db::transaction(async |tx| {
         let enabled = withdrawal::download_allowed(tx, &package).await?;
@@ -68,18 +68,55 @@ pub async fn show(request: Request) -> laravel::Result<Response> {
         return Ok(unavailable(StatusCode::SERVICE_UNAVAILABLE));
     };
     let size = package.size as usize;
+    Ok(attachment(&request, bytes, size, name))
+}
+
+pub async fn restricted(
+    Authenticated(user): Authenticated<User>,
+    Params((revision, driver)): Params<(u64, String)>,
+    request: Request,
+) -> laravel::Result<Response> {
+    let Some(file) = access::download(user.id, revision, &driver).await? else {
+        return Ok(unavailable(StatusCode::NOT_FOUND));
+    };
+    let Some(bytes) = verified_package(file.size, &file.sha256).await else {
+        return Ok(unavailable(StatusCode::SERVICE_UNAVAILABLE));
+    };
+    let name = format!("{}-{}.zip", file.plugin_key, file.sha256);
+    let path = format!("packages/{driver}/{name}");
+    // Recheck after reading the blob, in case access or the current release changed during I/O.
+    let allowed = laravel::db::transaction(async |tx| {
+        if !withdrawal::file_allowed(tx, &path, &file.sha256).await? {
+            return Ok(false);
+        }
+        let current = access::download(user.id, revision, &driver).await?;
+        Ok(current.is_some_and(|f| f.sha256 == file.sha256 && f.size == file.size))
+    })
+    .await;
+    match allowed {
+        Ok(true) => Ok(attachment(&request, bytes, file.size as usize, &name)),
+        Ok(false) => Ok(unavailable(StatusCode::NOT_FOUND)),
+        Err(error) => {
+            laravel::report(error);
+            Ok(unavailable(StatusCode::SERVICE_UNAVAILABLE))
+        }
+    }
+}
+
+fn attachment(request: &Request, bytes: Bytes, size: usize, name: &str) -> Response {
     let response = if request.method() == Method::HEAD {
         StatusCode::OK.into_response()
     } else {
-        let trace = trace_get(&request).then(|| request.path().to_owned());
+        let trace =
+            (request.path().starts_with("/marketplace/") && trace_get(request)).then(|| request.path().to_owned());
         stream_package(bytes, trace)
     };
-    Ok(response
+    response
         .with_header("content-type", "application/zip")
         .with_header("content-length", size.to_string())
         .with_header("content-disposition", format!("attachment; filename=\"{name}\""))
         .with_header("x-content-type-options", "nosniff")
-        .with_header("cache-control", "no-store"))
+        .with_header("cache-control", "no-store")
 }
 
 fn download_path(url: &str) -> Option<(&str, &str)> {
@@ -116,15 +153,15 @@ impl AsRef<[u8]> for VerifiedBody {
     }
 }
 
-async fn verified_package(package: &snapshot::Package) -> Option<Bytes> {
+async fn verified_package(size: i64, sha256: &str) -> Option<Bytes> {
     static BUFFER_BYTES: Semaphore = Semaphore::const_new(128 * 1024 * 1024);
-    let size = usize::try_from(package.size).ok()?;
+    let size = usize::try_from(size).ok()?;
     if !(1..=MAX_PACKAGE).contains(&size) {
         return None;
     }
     let permit = BUFFER_BYTES.try_acquire_many(size as u32).ok()?;
-    let path = snapshot::blob_path(&package.sha256).ok()?;
-    let expected = package.sha256.clone();
+    let path = snapshot::blob_path(sha256).ok()?;
+    let expected = sha256.to_owned();
     tokio::task::spawn_blocking(move || {
         if !path.symlink_metadata().ok()?.is_file() {
             return None;

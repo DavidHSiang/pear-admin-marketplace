@@ -6,8 +6,9 @@ use laravel::{
 
 use crate::http::{
     handlers::{
+        access,
         account::{registrations, sessions, verification},
-        developer, operations, reviews, revisions, statistics,
+        developer, distribution, operations, reviews, revisions, statistics,
     },
     middleware::private_pages,
 };
@@ -43,6 +44,9 @@ pub fn routes(route: &mut Router) {
                 route.post("/operations/withdrawals", operations::withdrawals::store);
                 route.get("/statistics", statistics::index);
                 route.get("/developer", developer::home);
+                route.get("/developer/library", access::library);
+                route.get("/developer/library/{revision}/{driver}", distribution::restricted);
+                route.post("/developer/plugins/{plugin}/listing", access::update_listing);
                 route.get("/developer/plugins", developer::index);
                 route.post("/developer/plugins", developer::store);
                 route.get("/developer/plugins/{plugin}", developer::show);

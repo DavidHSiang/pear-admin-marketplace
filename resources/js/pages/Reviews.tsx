@@ -6,10 +6,11 @@ import { Digest, VariantSummary } from '@/components/developer/RevisionSummary';
 import { ValidationReport } from '@/components/developer/ValidationReport';
 import { Icon, PluginIcon } from '@/components/marketplace/Icons';
 import { categories, drivers, formatSize, type Driver, type Plugin } from '@/marketplace/catalog';
+import { accessLabel, type PluginAccess } from '@/marketplace/access';
 import type { Revision } from '@/types/revision';
 import '../../css/reviews.css';
 
-type ReviewItem = {
+type ReviewItem = PluginAccess & {
     id: number;
     revision_no: number;
     version_id: number;
@@ -54,6 +55,7 @@ function Queue({ items }: { items: ReviewItem[] }) {
                             <span className="review-name">
                                 <strong>{item.name}</strong>
                                 <code>{item.plugin_key}</code>
+                                <small>{accessLabel(item)}</small>
                             </span>
                             <span className="review-version">
                                 {item.version}
@@ -187,10 +189,14 @@ function Publication({ item }: { item: ReviewDetail }) {
     }
     return (
         <div className="preview">
-            <p>
-                发布后目录 · {preview.count} 个插件 · {formatSize(preview.bytes)}
-            </p>
-            <Digest value={digest} label="目录 SHA-256" />
+            {item.access === 'free' ? (
+                <p>
+                    发布后目录 · {preview.count} 个插件 · {formatSize(preview.bytes)}
+                </p>
+            ) : (
+                <p>上架后展示售价，暂未开放购买。</p>
+            )}
+            <Digest value={digest} label={item.access === 'free' ? '目录 SHA-256' : '审核摘要 SHA-256'} />
             {confirming ? (
                 <Form
                     action={path + '/publications'}
@@ -217,8 +223,12 @@ function Publication({ item }: { item: ReviewDetail }) {
                                     <strong>
                                         {item.name} {item.version}
                                     </strong>
-                                    （修订 {item.revision_no}）后，市场将立即提供{' '}
-                                    {item.drivers.map((driver) => drivers[driver]).join('、')} 下载。
+                                    （修订 {item.revision_no}）后，
+                                    {item.access === 'free'
+                                        ? '市场将立即提供 ' +
+                                          item.drivers.map((driver) => drivers[driver]).join('、') +
+                                          ' 下载。'
+                                        : '上架期间仅展示商品信息和售价，不开放购买。'}
                                 </p>
                                 <div className="actions">
                                     <button
@@ -300,8 +310,8 @@ function Review({ item }: { item: ReviewDetail }) {
                         {item.name} · {item.version}
                     </h1>
                     <p className="hint">
-                        {item.plugin_key} · 修订 {item.revision_no} · 作者 {item.author} · 送审人 #
-                        {revision.submitted_by} · <Submitted at={item.submitted_at} />
+                        {item.plugin_key} · {accessLabel(item)} · 修订 {item.revision_no} · 作者 {item.author} · 送审人
+                        #{revision.submitted_by} · <Submitted at={item.submitted_at} />
                     </p>
                 </div>
             </div>

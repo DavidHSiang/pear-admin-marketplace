@@ -35,21 +35,31 @@ struct PluginSummary {
     plugin_key: String,
     name: String,
     category: String,
+    access: String,
+    price_cents: i64,
 }
 
 async fn workspace(user: User, plugin: Option<Plugin>) -> laravel::Result<Page> {
     let owner = user.id;
-    let plugins = db::query!("SELECT id,plugin_key,name,category FROM plugins WHERE owner_id={owner} ORDER BY id DESC")
-        .select_as::<PluginSummary>()
-        .await?;
+    let plugins = db::query!(
+        "SELECT id,plugin_key,name,category,access,price_cents FROM plugins WHERE owner_id={owner} ORDER BY id DESC"
+    )
+    .select_as::<PluginSummary>()
+    .await?;
     let versions = match &plugin {
         Some(selected) => revision::history(selected.id).await?,
         None => Vec::new(),
     };
+    let plugin = plugin.map(|selected| {
+        let mut data = json!(selected);
+        data["has_release"] = json!(selected.restricted_revision_id.is_some());
+        data
+    });
+    let can_publish_paid = user.can_publish_paid().await?;
     let user = json!({"id":user.id,"name":user.name,"email":user.email,"role":user.role});
     Ok(inertia::render(
         "Developer/Workspace",
-        props! {user, plugins, plugin, versions},
+        props! {user, plugins, plugin, versions, can_publish_paid, access_version => 1},
     ))
 }
 
@@ -57,6 +67,8 @@ async fn workspace(user: User, plugin: Option<Plugin>) -> laravel::Result<Page> 
 #[validate(authenticated)]
 pub struct Profile {
     plugin_key: Option<String>,
+    access: Option<String>,
+    price_cents: Option<i64>,
     #[validate(required, max_length(255))]
     name: String,
     #[validate(required, one_of(["business","extension","example"]))]
@@ -83,11 +95,23 @@ pub async fn store(Authenticated(user): Authenticated<User>, Valid(form): Valid<
         invalid!(plugin_key => "此 ID 为官方插件保留，请更换。");
     }
     form.validate_metadata(key)?;
+    let access = form.access.as_deref().unwrap_or("free");
+    let price_cents = form.price_cents.unwrap_or(0);
+    laravel::abort_unless(access != "paid" || user.can_publish_paid().await?, 403)?;
+    match access {
+        "free" | "private" if price_cents == 0 => (),
+        "paid" if (1..=99_999_999).contains(&price_cents) => (),
+        "paid" => invalid!(price_cents => "请输入 0.01 至 999999.99 元的价格。"),
+        "free" | "private" => invalid!(price_cents => "仅付费插件可以定价。"),
+        _ => invalid!(access => "请选择免费、私有或付费。"),
+    }
     if Plugin::query().filter(Plugin::module_name.eq(&module)).exists().await? {
         invalid!(plugin_key => "此 ID 或对应的模块名已被使用。");
     }
     let plugin = match create!(Plugin {
         owner_id: user.id,
+        access: access,
+        price_cents: price_cents,
         plugin_key: key,
         module_name: module,
         name: form.name,
@@ -114,6 +138,11 @@ pub async fn update(
     let mut plugin = Plugin::owned_by(&user, id).await?;
     user.authorize(PluginPolicy::update, &plugin).await?;
     let form: Profile = request.validate().await?;
+    if form.access.as_ref().is_some_and(|access| *access != plugin.access)
+        || form.price_cents.is_some_and(|price| price != plugin.price_cents)
+    {
+        invalid!(access => "创建后不能更改访问方式和价格。");
+    }
     form.validate_metadata(&plugin.plugin_key)?;
     update!(plugin {
         name: form.name,

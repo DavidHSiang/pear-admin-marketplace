@@ -45,6 +45,10 @@ pub(crate) struct Item {
     pub version_id: u64,
     pub version: String,
     pub plugin_key: String,
+    pub access: String,
+    pub price_cents: i64,
+    #[serde(skip)]
+    pub restricted_revision_id: Option<u64>,
     pub name: String,
     pub author: String,
     pub submitted_at: Timestamp,
@@ -55,11 +59,13 @@ pub(crate) async fn queue(user: &User) -> laravel::Result<Vec<Item>> {
     laravel::abort_unless(user.is_reviewer(), 403)?;
     let reviewer = user.id;
     db::query!("SELECT r.id, r.revision_no, r.version_id, v.version, p.plugin_key, r.metadata->>'name' AS name,
-        a.name AS author, r.submitted_at,
+        p.access, p.price_cents, p.restricted_revision_id, a.name AS author, r.submitted_at,
         COALESCE((SELECT jsonb_agg(driver ORDER BY driver) FROM revision_variants WHERE revision_id=r.id),'[]'::jsonb) AS drivers
         FROM plugin_versions v JOIN plugin_revisions r ON r.id=v.head_revision_id AND r.version_id=v.id
         JOIN plugins p ON p.id=v.plugin_id JOIN users a ON a.id=r.author_id
-        WHERE r.state='submitted' AND v.published_revision_id IS NULL AND r.submitted_at IS NOT NULL
+        WHERE (p.access='free' OR (p.access='paid' AND r.author_id=p.owner_id AND r.submitted_by=p.owner_id
+            AND EXISTS(SELECT FROM paid_publishers WHERE id=p.owner_id)))
+            AND r.state='submitted' AND v.published_revision_id IS NULL AND r.submitted_at IS NOT NULL
             AND r.author_id<>{reviewer} AND r.submitted_by<>{reviewer} AND p.owner_id<>{reviewer}
         ORDER BY r.submitted_at, r.id").select_as().await
 }
@@ -71,7 +77,9 @@ pub(crate) async fn submission(user: &User, id: u64) -> laravel::Result<Revision
     let revision = db::query!(
         "SELECT r.* FROM plugin_revisions r JOIN plugin_versions v ON v.id=r.version_id
         JOIN plugins p ON p.id=v.plugin_id
-        WHERE r.id={id} AND r.state='submitted' AND v.head_revision_id=r.id AND v.published_revision_id IS NULL
+        WHERE (p.access='free' OR (p.access='paid' AND r.author_id=p.owner_id AND r.submitted_by=p.owner_id
+            AND EXISTS(SELECT FROM paid_publishers WHERE id=p.owner_id)))
+            AND r.id={id} AND r.state='submitted' AND v.head_revision_id=r.id AND v.published_revision_id IS NULL
             AND r.author_id<>{reviewer} AND r.submitted_by<>{reviewer} AND p.owner_id<>{reviewer}"
     )
     .select_one_as::<PluginRevision>()
@@ -88,6 +96,9 @@ pub(crate) struct Locked {
     pub reviewer: User,
     pub version: PluginVersion,
     pub submission: PluginRevision,
+    pub access: String,
+    pub price_cents: i64,
+    pub restricted_revision_id: Option<u64>,
     pub active: Option<u64>,
     pub generation: u64,
 }
@@ -108,11 +119,11 @@ pub(crate) async fn lock_submission(tx: &mut db::Transaction<'_>, actor: u64, id
         .await?
         .or_abort(404)?;
     let plugin_id = version.plugin_id;
-    let (owner, plugin_key) = db::query!(
+    let (owner, plugin_key, access, price_cents, restricted_revision_id) = db::query!(
         tx,
-        "SELECT owner_id,plugin_key FROM plugins WHERE id={plugin_id} FOR SHARE"
+        "SELECT owner_id,plugin_key,access,price_cents,restricted_revision_id FROM plugins WHERE id={plugin_id} FOR UPDATE"
     )
-    .select_one_as::<(u64, String)>()
+    .select_one_as::<(u64, String, String, i64, Option<u64>)>()
     .await?
     .or_abort(404)?;
     let reviewer = db::query!(tx, "SELECT * FROM users WHERE id={actor} FOR UPDATE")
@@ -121,10 +132,22 @@ pub(crate) async fn lock_submission(tx: &mut db::Transaction<'_>, actor: u64, id
         .or_abort(403)?;
     laravel::abort_unless(reviewer.is_reviewer(), 403)?;
     laravel::abort_unless(
-        actor != owner && actor != submission.author_id && submission.submitted_by != Some(actor),
+        matches!(access.as_str(), "free" | "paid")
+            && actor != owner
+            && actor != submission.author_id
+            && submission.submitted_by != Some(actor),
         404,
     )?;
 
+    if access == "paid" {
+        let publisher = db::query!(tx, "SELECT id FROM paid_publishers WHERE id={owner} FOR SHARE")
+            .scalar::<u64>()
+            .await?;
+        laravel::abort_unless(
+            publisher == Some(owner) && submission.author_id == owner && submission.submitted_by == Some(owner),
+            404,
+        )?;
+    }
     if version.published_revision_id.is_some()
         || version.head_revision_id != Some(id)
         || submission.version_id != version.id
@@ -151,6 +174,9 @@ pub(crate) async fn lock_submission(tx: &mut db::Transaction<'_>, actor: u64, id
         reviewer,
         version,
         submission,
+        access,
+        price_cents,
+        restricted_revision_id,
         active,
         generation,
     })

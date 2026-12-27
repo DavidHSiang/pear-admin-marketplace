@@ -1,3 +1,4 @@
+pub mod access;
 pub mod downloads;
 mod plugin;
 pub mod publication;

@@ -1,6 +1,7 @@
 import { Link } from '@inertiajs/react';
 import { useLayoutEffect, useState } from 'react';
 import { DeveloperShell, Logout } from '@/components/developer/DeveloperShell';
+import { accessLabel } from '@/marketplace/access';
 import { PluginForm, PluginProfile, type Plugin, type PluginSummary } from '@/components/developer/PluginProfile';
 import { Icon, PluginIcon } from '@/components/marketplace/Icons';
 
@@ -14,12 +15,21 @@ type WorkspaceProps = {
     plugin: Plugin | null;
     status: string | null;
     versions?: Version[];
+    can_publish_paid?: boolean;
 };
 
-export default function Workspace({ user, plugins, plugin, status, versions = [] }: WorkspaceProps) {
+export default function Workspace({
+    user,
+    plugins,
+    plugin,
+    status,
+    versions = [],
+    can_publish_paid: canPublishPaid = false,
+}: WorkspaceProps) {
     const [editor, setEditor] = useState<'create' | 'edit' | null>(null);
     const active = editor === 'create' ? null : plugin;
     const showList = !editor && !active;
+    const readOnly = active?.access === 'paid' && !canPublishPaid;
     useLayoutEffect(() => {
         if (editor) document.getElementById(editor === 'create' ? 'plugin-key' : 'plugin-name')?.focus();
     }, [editor]);
@@ -51,6 +61,9 @@ export default function Workspace({ user, plugins, plugin, status, versions = []
                                     <span>
                                         {item.name}
                                         <code>{item.plugin_key}</code>
+                                        {item.access !== 'free' && (
+                                            <span className="access-label">{accessLabel(item)}</span>
+                                        )}
                                     </span>
                                 </Link>
                             ))}
@@ -64,12 +77,23 @@ export default function Workspace({ user, plugins, plugin, status, versions = []
                             返回列表
                         </Link>
                     )}
-                    {editor ? (
-                        <PluginForm key={editor} plugin={active} close={() => setEditor(null)} />
+                    {editor && !readOnly ? (
+                        <PluginForm
+                            key={editor + String(canPublishPaid)}
+                            plugin={active}
+                            canPublishPaid={canPublishPaid}
+                            close={() => setEditor(null)}
+                        />
                     ) : active ? (
                         <>
-                            <PluginProfile plugin={active} edit={() => setEditor('edit')} />
-                            <Versions key={active.id} pluginId={active.id} versions={versions} />
+                            <PluginProfile plugin={active} edit={readOnly ? undefined : () => setEditor('edit')} />
+                            <Versions
+                                key={active.id + '-' + readOnly}
+                                readOnly={readOnly}
+                                personal={active.access === 'private'}
+                                pluginId={active.id}
+                                versions={versions}
+                            />
                         </>
                     ) : (
                         <section className="dev-panel welcome-panel">

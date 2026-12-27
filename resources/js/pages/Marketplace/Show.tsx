@@ -1,12 +1,24 @@
 import { useEffect } from 'react';
+import { usePage } from '@inertiajs/react';
+import { price } from '@/marketplace/access';
 import { Database, StoreFrame } from '@/components/marketplace/StoreFrame';
 import { Download, PackageFacts } from '@/components/marketplace/PluginDetail';
 import { CopyCommand } from '@/components/marketplace/Installation';
 import { PluginIcon } from '@/components/marketplace/Icons';
-import { categories, drivers, packageFor, type Catalog, type Plugin, type Package } from '@/marketplace/catalog';
+import {
+    categories,
+    drivers,
+    packageFor,
+    type Catalog,
+    type Offer,
+    type Plugin,
+    type Package,
+} from '@/marketplace/catalog';
 import { useStoreFilters } from '@/marketplace/store';
 
-type Props = { problem: 404 | 503 } | { pluginId: string; catalog: Catalog };
+type Props = ({ offer: Offer } | { problem: 404 | 503 } | { pluginId: string; catalog: Catalog }) & {
+    standalone?: boolean;
+};
 
 function Dependencies({
     title,
@@ -73,6 +85,8 @@ function Install({ item }: { item: Package }) {
 
 export default function Show(props: Props) {
     const { db, suffix, update } = useStoreFilters();
+    const { url } = usePage();
+    const standalone = props.standalone ?? url.startsWith('/marketplace/plugins/');
     useEffect(() => {
         function ensureCurrent(event: PageTransitionEvent) {
             if (event.persisted) location.reload();
@@ -82,14 +96,14 @@ export default function Show(props: Props) {
     }, []);
 
     const back = (
-        <a className="store-back" data-back href={'/store' + suffix}>
+        <a className="store-back" data-back href={(standalone ? '/marketplace/index.html' : '/store') + suffix}>
             <span aria-hidden="true">← </span>返回市场
         </a>
     );
     if ('problem' in props) {
         const failed = props.problem === 503;
         return (
-            <StoreFrame>
+            <StoreFrame standalone={standalone}>
                 <div className="wrap store-notice" role="alert">
                     <h1>{failed ? '插件目录暂时不可用' : '此插件已下架或链接有误'}</h1>
                     {failed && (
@@ -98,6 +112,40 @@ export default function Show(props: Props) {
                         </button>
                     )}
                     {back}
+                </div>
+            </StoreFrame>
+        );
+    }
+
+    if ('offer' in props) {
+        const { offer } = props;
+        return (
+            <StoreFrame standalone={standalone}>
+                <div className="wrap store-detail">
+                    {back}
+                    <div className="detail-grid">
+                        <section className="store-about">
+                            <div className="store-heading" data-plugin-id={offer.plugin_key}>
+                                <PluginIcon plugin={{ id: offer.plugin_key, category: offer.category }} />
+                                <div>
+                                    <h1>{offer.name}</h1>
+                                    <span>
+                                        {offer.plugin_key} · {categories[offer.category]} · v{offer.version}
+                                    </span>
+                                </div>
+                            </div>
+                            <p>{offer.description}</p>
+                        </section>
+                        <aside aria-label="付费插件">
+                            <dl>
+                                <dt>官方付费</dt>
+                                <dd className="offer-price">{price(offer.price_cents)}</dd>
+                                <dt>支持的数据库</dt>
+                                <dd>{offer.drivers.map((driver) => drivers[driver]).join('、')}</dd>
+                            </dl>
+                            <p>暂未开放购买</p>
+                        </aside>
+                    </div>
                 </div>
             </StoreFrame>
         );

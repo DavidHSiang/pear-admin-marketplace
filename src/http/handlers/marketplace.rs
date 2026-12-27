@@ -52,18 +52,24 @@ pub(crate) fn embed_mode(request: &Request) -> EmbedMode {
     }
 }
 
-pub async fn index(request: Request) -> Page {
+pub async fn index(request: Request) -> laravel::Result<Page> {
     let (mode, driver) = match embed_mode(&request) {
         EmbedMode::Standalone => ("standalone", None),
         EmbedMode::Locked(driver) => ("locked", Some(driver)),
         EmbedMode::InvalidDriver | EmbedMode::InvalidEmbed => ("invalid", None),
     };
-    inertia::render(
+    let offers = if mode == "standalone" {
+        crate::models::access::offers(None).await?
+    } else {
+        Vec::new()
+    };
+    Ok(inertia::render(
         "Marketplace/Index",
         props! {
             catalogUrl => "/marketplace/catalog.json",
             embedMode => mode,
             lockedDriver => driver,
+            offers,
         },
-    )
+    ))
 }

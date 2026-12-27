@@ -456,6 +456,10 @@ pub(crate) async fn current_with_catalog() -> laravel::Result<Option<(snapshot::
 }
 
 pub async fn download_allowed(tx: &mut db::Transaction<'_>, package: &snapshot::Package) -> laravel::Result<bool> {
+    file_allowed(tx, &package.path, &package.sha256).await
+}
+
+pub(crate) async fn file_allowed(tx: &mut db::Transaction<'_>, path: &str, hash: &str) -> laravel::Result<bool> {
     db::query!(
         tx,
         "SELECT id FROM current_snapshot WHERE id=1 AND snapshot_id IS NOT NULL FOR SHARE"
@@ -464,8 +468,6 @@ pub async fn download_allowed(tx: &mut db::Transaction<'_>, package: &snapshot::
     .await?
     .ok_or_else(|| Error::msg("缺少上线指针"))?;
     verify(tx).await?;
-    let path = &package.path;
-    let hash = &package.sha256;
     Ok(db::query!(
         tx,
         "SELECT NOT EXISTS(SELECT FROM disabled_paths WHERE path={path})

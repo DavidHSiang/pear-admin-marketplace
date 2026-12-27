@@ -78,7 +78,7 @@ function Header() {
     );
 }
 
-export function StoreFrame({ children }: { children: ReactNode }) {
+export function StoreFrame({ children, standalone }: { children: ReactNode; standalone?: boolean }) {
     return (
         <div className="store">
             <a
@@ -91,19 +91,33 @@ export function StoreFrame({ children }: { children: ReactNode }) {
             >
                 跳到正文
             </a>
-            <Header />
+            {standalone ? (
+                <header className="store-mast">
+                    <div className="wrap bar">
+                        <a className="store-brand" href="/marketplace/index.html">
+                            <Pear />
+                            Pear Admin
+                        </a>
+                        <a href="/developer">开发者中心</a>
+                    </div>
+                </header>
+            ) : (
+                <Header />
+            )}
             <main id="main" tabIndex={-1}>
                 {children}
             </main>
-            <footer>
-                <div className="wrap">
-                    <Brand />
-                    <a href="/docs/plugins/">安装插件</a>
-                    <a href="/docs/connect/">接入市场</a>
-                    <a href="/marketplace/index.html#connect">接入后台</a>
-                    <a href="/developer">开发者中心</a>
-                </div>
-            </footer>
+            {!standalone && (
+                <footer>
+                    <div className="wrap">
+                        <Brand />
+                        <a href="/docs/plugins/">安装插件</a>
+                        <a href="/docs/connect/">接入市场</a>
+                        <a href="/marketplace/index.html#connect">接入后台</a>
+                        <a href="/developer">开发者中心</a>
+                    </div>
+                </footer>
+            )}
         </div>
     );
 }

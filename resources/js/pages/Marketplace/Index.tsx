@@ -10,14 +10,22 @@ import {
     type Driver,
     type Filters,
     type Plugin,
+    type Listing,
+    type Offer,
 } from '@/marketplace/catalog';
 
+import { price } from '@/marketplace/access';
 import { useCatalog } from '@/marketplace/useCatalog';
 import { Download, DriverSelect, PluginDetail } from '@/components/marketplace/PluginDetail';
 import { Guide, Connect } from '@/components/marketplace/Guides';
 import { Pear, PluginIcon, Icon } from '@/components/marketplace/Icons';
 
-type MarketProps = { catalogUrl: string; embedMode: 'standalone' | 'invalid' | 'locked'; lockedDriver: Driver | null };
+type MarketProps = {
+    catalogUrl: string;
+    offers?: Offer[];
+    embedMode: 'standalone' | 'invalid' | 'locked';
+    lockedDriver: Driver | null;
+};
 
 function filtersFromUrl(locked: Driver | null): Filters & { invalidDb: boolean } {
     const params = new URLSearchParams(location.search);
@@ -32,9 +40,11 @@ function filtersFromUrl(locked: Driver | null): Filters & { invalidDb: boolean }
     };
 }
 
-function PluginCard({ plugin, db, plugins }: { plugin: Plugin; db: Driver | ''; plugins: Map<string, Plugin> }) {
-    const { download, issue } = packageFor(plugin, db, plugins);
-    const href = '#plugin/' + plugin.id;
+function PluginCard({ plugin, db, plugins }: { plugin: Listing; db: Driver | ''; plugins: Map<string, Plugin> }) {
+    const offer = import.meta.env.MODE !== 'static' && !('downloads' in plugin) ? plugin : null;
+    const { download, issue } = 'downloads' in plugin ? packageFor(plugin, db, plugins) : {};
+    const href =
+        import.meta.env.MODE !== 'static' && offer ? '/marketplace/plugins/' + offer.id : '#plugin/' + plugin.id;
     return (
         <article className="plugin-card">
             <header className="plugin-heading">
@@ -51,7 +61,15 @@ function PluginCard({ plugin, db, plugins }: { plugin: Plugin; db: Driver | ''; 
             </header>
             <p className="plugin-summary">{plugin.description}</p>
             <footer>
-                {db && download ? (
+                {offer ? (
+                    <>
+                        <strong>官方付费 · {price(offer.price_cents)}</strong>
+                        <a className="choose" href={href}>
+                            查看详情
+                            <Icon name="right" />
+                        </a>
+                    </>
+                ) : db && download ? (
                     <>
                         <span>
                             {drivers[db]} · {formatSize(download.size)}
@@ -67,7 +85,7 @@ function PluginCard({ plugin, db, plugins }: { plugin: Plugin; db: Driver | ''; 
                     <>
                         <span className="platforms">
                             {Object.entries(drivers)
-                                .filter(([key]) => isDriver(key) && plugin.downloads[key])
+                                .filter(([key]) => isDriver(key) && 'downloads' in plugin && plugin.downloads[key])
                                 .map(([key, name]) => (
                                     <span key={key}>{name}</span>
                                 ))}
@@ -94,7 +112,7 @@ function pluginId(hash: string) {
 
 const initial: Filters = { q: '', category: '', db: '' };
 
-export default function Index({ catalogUrl, embedMode, lockedDriver }: MarketProps) {
+export default function Index({ catalogUrl, embedMode, lockedDriver, offers = [] }: MarketProps) {
     useEffect(() => {
         document.title = '插件市场 · Pear Admin';
     }, []);
@@ -109,10 +127,16 @@ export default function Index({ catalogUrl, embedMode, lockedDriver }: MarketPro
             </div>
         );
     }
-    return <Market catalogUrl={catalogUrl} locked={embedMode === 'locked' ? lockedDriver : null} />;
+    return (
+        <Market
+            catalogUrl={catalogUrl}
+            offers={import.meta.env.MODE !== 'static' && embedMode === 'standalone' ? offers : []}
+            locked={embedMode === 'locked' ? lockedDriver : null}
+        />
+    );
 }
 
-function Market({ catalogUrl, locked }: { catalogUrl: string; locked: Driver | null }) {
+function Market({ catalogUrl, locked, offers }: { catalogUrl: string; locked: Driver | null; offers: Offer[] }) {
     const { catalog, failed, reload } = useCatalog(catalogUrl);
     const [filters, setFilters] = useState(initial);
     const [hash, setHash] = useState('');
@@ -120,12 +144,12 @@ function Market({ catalogUrl, locked }: { catalogUrl: string; locked: Driver | n
     const id = pluginId(hash);
     const selected = id !== undefined ? plugins.get(id) : undefined;
     const search = useRef<HTMLInputElement>(null);
-    const results = catalog && filterPlugins(catalog.plugins, { ...filters, db: locked ?? filters.db });
+    const results = catalog && filterPlugins(catalog.plugins, { ...filters, db: locked ?? filters.db }, offers);
     const { q, category } = filters;
     const db = locked ?? filters.db;
     const [invalidDb, setInvalidDb] = useState(false);
     const filtered = q || category || (!locked && db) || invalidDb;
-    const empty = catalog && !catalog.plugins.length;
+    const empty = catalog && !catalog.plugins.length && !offers.length;
     const noMatches = !empty && results?.length === 0;
 
     useEffect(() => {

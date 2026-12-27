@@ -7,7 +7,13 @@ use app::{
     },
     release,
 };
-use laravel::{db, http::client::Attachment, queue, testing::MakesConsoleRequests, testing::prelude::*};
+use laravel::{
+    db,
+    http::{Method, client::Attachment},
+    queue,
+    testing::MakesConsoleRequests,
+    testing::prelude::*,
+};
 use serde_json::json;
 use std::io::{Cursor, Write};
 use zip::{ZipWriter, write::SimpleFileOptions};
@@ -46,6 +52,31 @@ impl Author {
         Ok(Self { user, plugin })
     }
 
+    async fn restricted(app: &Application, access: &str, price_cents: i64) -> laravel::Result<Self> {
+        let mut user = User::factory().create().await?;
+        if access == "paid" {
+            let id = user.id;
+            db::query!("UPDATE users SET role='official' WHERE id={id}")
+                .update()
+                .await?;
+            user = User::find_or_fail(id).await?;
+        }
+        let key = format!("orchard-{access}");
+        app.post("/developer/plugins")
+            .acting_as(&user)
+            .json(json!({
+                "plugin_key": key, "name": "果园", "category": "example", "description": "记录收获",
+                "access": access, "price_cents": price_cents,
+            }))
+            .await
+            .assert_redirect();
+        let plugin = Plugin::query()
+            .filter(Plugin::owner_id.eq(user.id) & Plugin::plugin_key.eq(&key))
+            .first_or_fail()
+            .await?;
+        Ok(Self { user, plugin })
+    }
+
     fn workspace(&self) -> String {
         format!("/developer/plugins/{}", self.plugin.id)
     }
@@ -62,7 +93,7 @@ impl Author {
         zip.finish().unwrap().into_inner()
     }
 
-    async fn submit(&self, app: &Application, version: &str, drivers: &[&str]) -> laravel::Result<PluginRevision> {
+    async fn ready(&self, app: &Application, version: &str, drivers: &[&str]) -> laravel::Result<PluginRevision> {
         let _queue = queue::fake();
         let workspace = self.workspace();
         let versions = format!("{workspace}/versions");
@@ -102,11 +133,25 @@ impl Author {
         })
         .await
         .assert_succeeded();
-        app.post(format!("{path}/{id}/submissions"))
+        PluginRevision::find_or_fail(id).await
+    }
+
+    fn submission_path(&self, ready: &PluginRevision) -> String {
+        format!(
+            "{}/versions/{}/revisions/{}/submissions",
+            self.workspace(),
+            ready.version_id,
+            ready.id
+        )
+    }
+
+    async fn submit(&self, app: &Application, version: &str, drivers: &[&str]) -> laravel::Result<PluginRevision> {
+        let ready = self.ready(app, version, drivers).await?;
+        app.post(self.submission_path(&ready))
             .acting_as(&self.user)
             .await
-            .assert_redirect_to(&workspace);
-        PluginRevision::find_or_fail(id).await
+            .assert_redirect_to(self.workspace());
+        PluginRevision::find_or_fail(ready.id).await
     }
 }
 
@@ -136,6 +181,8 @@ async fn only_independent_verified_reviewers_see_the_submitted_head(app: Applica
         .component("Reviews")
         .equals("queue.0.id", id)
         .equals("queue.0.author", &author.user.name)
+        .equals("queue.0.access", "free")
+        .equals("queue.0.price_cents", 0)
         .equals("queue.0.drivers.0", "sqlite")
         .equals("detail", json!(null));
     let response = app.get(&detail).acting_as(&reviewer).await;
@@ -371,6 +418,277 @@ async fn confirmation_binds_role_generation_and_bytes_and_replacement_preserves_
 }
 
 #[laravel::test(app=isolated_storage)]
+async fn restricted_publications_only_serve_verified_blobs_to_authorized_users(
+    app: Application,
+) -> laravel::Result<()> {
+    let original = baseline().await?;
+    let catalog = snapshot::current().await?.unwrap().catalog;
+    let reviewer = reviewer().await?;
+    let other = User::factory().create().await?;
+    for (access, price_cents) in [("private", 0), ("paid", 2590)] {
+        let author = Author::restricted(&app, access, price_cents).await?;
+        let submission = author.submit(&app, "1.0", &["sqlite"]).await?;
+        let id = submission.id;
+        let download = format!("/developer/library/{id}/sqlite");
+        app.get("/marketplace/index.html")
+            .await
+            .assert_ok()
+            .assert_inertia()
+            .equals("offers", json!([]));
+        if access == "private" {
+            assert_eq!(submission.state, "published");
+            assert!(submission.submitted_by.is_none());
+            app.assert_database_empty("submission_events").await;
+            app.assert_database_count("audit_events", 1).await;
+            app.get("/reviews")
+                .acting_as(&reviewer)
+                .await
+                .assert_inertia()
+                .equals("queue", json!([]));
+            app.get(format!("/reviews/{id}"))
+                .acting_as(&reviewer)
+                .await
+                .assert_not_found();
+            app.post(format!("/reviews/{id}/returns"))
+                .acting_as(&reviewer)
+                .json(json!({"reason":"退回"}))
+                .await
+                .assert_not_found();
+        } else {
+            assert_eq!(submission.state, "submitted");
+            app.get(&download).acting_as(&author.user).await.assert_not_found();
+            app.get(format!("/reviews/{id}"))
+                .acting_as(&reviewer)
+                .await
+                .assert_ok()
+                .assert_inertia()
+                .equals("detail.access", access)
+                .equals("detail.price_cents", price_cents)
+                .equals("detail.current", Value::Null);
+            let form = confirmation(&app, &reviewer, id).await;
+            app.post(format!("/reviews/{id}/publications"))
+                .acting_as(&reviewer)
+                .json(form)
+                .await
+                .assert_redirect_to("/reviews");
+            app.patch(author.workspace())
+                .acting_as(&author.user)
+                .json(json!({"name":"尚未审核的名称","category":"business","description":"尚未审核的描述"}))
+                .await
+                .assert_redirect_to(author.workspace());
+            app.get(author.workspace())
+                .acting_as(&author.user)
+                .await
+                .assert_inertia()
+                .equals("plugin.name", "尚未审核的名称");
+            app.get("/marketplace/index.html")
+                .await
+                .assert_ok()
+                .assert_inertia()
+                .has_count("offers", 1)
+                .equals("offers.0.plugin_key", &author.plugin.plugin_key)
+                .equals("offers.0.name", "果园")
+                .equals("offers.0.description", "记录收获")
+                .equals("offers.0.category", "example")
+                .equals("offers.0.price_cents", price_cents)
+                .missing("offers.0.downloads");
+            app.get("/marketplace/index.html?embed=1&db=sqlite")
+                .await
+                .assert_inertia()
+                .equals("offers", json!([]));
+            app.assert_database_has(
+                "audit_events",
+                json!({
+                    "action":"restricted_published","actor_id":reviewer.id,"revision_id":id,
+                    "from_snapshot_id":original,"to_snapshot_id":original,"generation":1
+                }),
+            )
+            .await;
+        }
+        app.assert_database_has("plugin_revisions", json!({"id":id,"state":"published"}))
+            .await;
+        app.assert_database_has(
+            "plugin_versions",
+            json!({"id":submission.version_id,"published_revision_id":id}),
+        )
+        .await;
+        app.assert_database_has("plugins", json!({"id":author.plugin.id,"restricted_revision_id":id}))
+            .await;
+        let file = app::models::revision::variants(id).await?.pop().unwrap();
+        let path = format!(
+            "/marketplace/packages/sqlite/{}-{}.zip",
+            author.plugin.plugin_key, file.sha256
+        );
+        app.get(path).await.assert_not_found();
+        assert_eq!(app.get("/marketplace/catalog.json").await.bytes(), catalog.as_bytes());
+        for method in [Method::HEAD, Method::GET] {
+            app.request(method.clone(), &download)
+                .await
+                .assert_redirect_to("/login");
+            for unauthorized in [&other, &reviewer] {
+                app.request(method.clone(), &download)
+                    .acting_as(unauthorized)
+                    .await
+                    .assert_not_found()
+                    .assert_header_missing("content-disposition");
+            }
+        }
+        let response = app.get(&download).acting_as(&author.user).await;
+        response.assert_ok().assert_header_contains("cache-control", "no-store");
+        assert_eq!(response.bytes(), author.source("1.0").as_slice());
+        let blob = std::fs::read(snapshot::blob_path(&file.sha256)?)?;
+        assert_eq!(response.bytes(), blob.as_slice());
+    }
+    assert_eq!(snapshot::current().await?.unwrap().id, original);
+    app.assert_database_count("snapshots", 1).await;
+    app.assert_database_count("packages", 31).await;
+    app.assert_database_count("package_identities", 31).await;
+    Ok(())
+}
+
+#[laravel::test(app=isolated_storage)]
+async fn private_save_rechecks_ownership_and_bytes_before_replacing_the_previous_version(
+    app: Application,
+) -> laravel::Result<()> {
+    baseline().await?;
+    let author = Author::restricted(&app, "private", 0).await?;
+    let old = author.submit(&app, "1.0", &["sqlite"]).await?;
+    let ready = author.ready(&app, "2.0", &["mysql"]).await?;
+    assert_eq!(ready.state, "ready");
+    let path = author.submission_path(&ready);
+    let other = User::factory().create().await?;
+    app.post(&path).acting_as(&other).await.assert_not_found();
+    let file = app::models::revision::variants(ready.id).await?.pop().unwrap();
+    let source = app::models::revision::quarantine_path(&file.private_key)?;
+    std::fs::write(&source, vec![0; file.size as usize])?;
+    app.post(&path)
+        .acting_as(&author.user)
+        .await
+        .assert_invalid(&["revision_id"]);
+    app.get(format!("/developer/library/{}/mysql", ready.id))
+        .acting_as(&author.user)
+        .await
+        .assert_not_found();
+    let old_download = format!("/developer/library/{}/sqlite", old.id);
+    app.get(&old_download).acting_as(&author.user).await.assert_ok();
+    std::fs::write(source, author.source("2.0"))?;
+    app.post(&path)
+        .acting_as(&author.user)
+        .await
+        .assert_redirect_to(author.workspace());
+    app.get(&old_download).acting_as(&author.user).await.assert_not_found();
+    app.get(format!("/developer/library/{}/mysql", ready.id))
+        .acting_as(&author.user)
+        .await
+        .assert_ok();
+    app.assert_database_empty("submission_events").await;
+    app.assert_database_count("snapshots", 1).await;
+    Ok(())
+}
+
+#[laravel::test(app=isolated_storage)]
+async fn a_paid_preview_cannot_be_approved_after_the_owner_loses_official_status(
+    app: Application,
+) -> laravel::Result<()> {
+    let original = baseline().await?;
+    let reviewer = reviewer().await?;
+    let author = Author::restricted(&app, "paid", 2590).await?;
+    let id = author.submit(&app, "1.0", &["sqlite"]).await?.id;
+    let form = confirmation(&app, &reviewer, id).await;
+    let owner = author.user.id;
+    db::query!("UPDATE users SET role='developer' WHERE id={owner}")
+        .update()
+        .await?;
+    app.get("/reviews")
+        .acting_as(&reviewer)
+        .await
+        .assert_inertia()
+        .equals("queue", json!([]));
+    app.get(format!("/reviews/{id}"))
+        .acting_as(&reviewer)
+        .await
+        .assert_not_found();
+    app.post(format!("/reviews/{id}/publications"))
+        .acting_as(&reviewer)
+        .json(form.clone())
+        .await
+        .assert_not_found();
+    app.post(format!("/reviews/{id}/returns"))
+        .acting_as(&reviewer)
+        .json(json!({"reason":"失去官方身份"}))
+        .await
+        .assert_not_found();
+    db::query!("UPDATE users SET role='official',email_verified_at=NULL WHERE id={owner}")
+        .update()
+        .await?;
+    app.post(format!("/reviews/{id}/publications"))
+        .acting_as(&reviewer)
+        .json(form)
+        .await
+        .assert_not_found();
+    app.assert_database_has("plugin_revisions", json!({"id":id,"state":"submitted"}))
+        .await;
+    assert!(
+        Plugin::find_or_fail(author.plugin.id)
+            .await?
+            .restricted_revision_id
+            .is_none()
+    );
+    assert_eq!(snapshot::current().await?.unwrap().id, original);
+    app.assert_database_count("audit_events", 1).await;
+    Ok(())
+}
+
+#[laravel::test(app=isolated_storage)]
+async fn paid_replacements_require_a_current_preview_and_retire_old_downloads(app: Application) -> laravel::Result<()> {
+    baseline().await?;
+    let reviewer = reviewer().await?;
+    let author = Author::restricted(&app, "paid", 2590).await?;
+    let first = author.submit(&app, "1.0", &["sqlite"]).await?.id;
+    let second = author.submit(&app, "2.0", &["mysql"]).await?.id;
+    let first_form = confirmation(&app, &reviewer, first).await;
+    let stale = confirmation(&app, &reviewer, second).await;
+    let second_url = format!("/reviews/{second}/publications");
+    app.post(format!("/reviews/{first}/publications"))
+        .acting_as(&reviewer)
+        .json(first_form)
+        .await
+        .assert_redirect_to("/reviews");
+    app.post(&second_url)
+        .acting_as(&reviewer)
+        .json(stale)
+        .await
+        .assert_invalid(&["preview"]);
+    let old = format!("/developer/library/{first}/sqlite");
+    app.get(&old).acting_as(&author.user).await.assert_ok();
+    app.get(format!("/reviews/{second}"))
+        .acting_as(&reviewer)
+        .await
+        .assert_inertia()
+        .equals("detail.current.version", "1.0")
+        .equals(
+            "detail.current.downloads.sqlite.sha256",
+            release::sha256(&author.source("1.0")),
+        );
+    let fresh = confirmation(&app, &reviewer, second).await;
+    app.post(&second_url)
+        .acting_as(&reviewer)
+        .json(fresh)
+        .await
+        .assert_redirect_to("/reviews");
+    app.get(&old).acting_as(&author.user).await.assert_not_found();
+    let new = app
+        .get(format!("/developer/library/{second}/mysql"))
+        .acting_as(&author.user)
+        .await;
+    new.assert_ok();
+    assert_eq!(new.bytes(), author.source("2.0").as_slice());
+    app.assert_database_count("snapshots", 1).await;
+    app.assert_database_count("package_identities", 31).await;
+    Ok(())
+}
+
+#[laravel::test(app=isolated_storage)]
 async fn concurrent_previews_and_a_return_to_the_same_snapshot_cannot_overwrite_an_activation(
     app: Application,
 ) -> laravel::Result<()> {
@@ -566,5 +884,171 @@ async fn adding_a_submission_to_a_full_one_mib_catalog_keeps_the_previous_snapsh
         .equals("detail.preview.issues.0", "catalog.json 超过 1 MiB");
     assert_eq!(snapshot::current().await?.unwrap().id, full);
     app.assert_database_count("package_identities", 31).await;
+    Ok(())
+}
+
+fn storefront() -> Application {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app::testing::configure()
+        .with_env("MARKET_SITE_MODE", "true")
+        .with_env("MARKET_STORAGE", dir.path().to_str().unwrap())
+        .create();
+    app.swap(dir);
+    app
+}
+
+#[laravel::test(app=storefront)]
+async fn listings_expose_only_approved_official_products_and_never_sell_or_share_the_zip(
+    app: Application,
+) -> laravel::Result<()> {
+    baseline().await?;
+    let private = Author::restricted(&app, "private", 0).await?;
+    let saved = private.submit(&app, "1.0", &["sqlite"]).await?;
+    let paid = Author::restricted(&app, "paid", 1990).await?;
+    let submitted = paid.submit(&app, "2.0", &["sqlite"]).await?;
+    let listing = format!("{}/listing", paid.workspace());
+    let reviewer = reviewer().await?;
+    let guest = User::factory().create().await?;
+    let library = "/developer/library";
+    app.get(library)
+        .acting_as(&private.user)
+        .await
+        .assert_ok()
+        .assert_header_contains("cache-control", "no-store")
+        .assert_inertia()
+        .component("Developer/Library")
+        .has_count("plugins", 1)
+        .equals("plugins.0.revision_id", saved.id)
+        .equals("plugins.0.access", "private")
+        .equals("plugins.0.downloads.0.driver", "sqlite")
+        .missing("plugins.0.downloads.0.private_key");
+    let paths = ["/store/plugins/orchard-paid", "/marketplace/plugins/orchard-paid"];
+    for path in [
+        paths[0],
+        paths[1],
+        "/store/plugins/orchard-private",
+        "/marketplace/plugins/orchard-private",
+    ] {
+        app.get(path).await.assert_not_found();
+    }
+    let id = submitted.id;
+    let form = confirmation(&app, &reviewer, id).await;
+    app.post(format!("/reviews/{id}/publications"))
+        .acting_as(&reviewer)
+        .json(form)
+        .await
+        .assert_redirect_to("/reviews");
+    for path in paths {
+        app.get(path)
+            .await
+            .assert_ok()
+            .assert_header_missing("set-cookie")
+            .assert_inertia()
+            .equals("offer.plugin_key", "orchard-paid")
+            .equals("offer.price_cents", 1990)
+            .equals("standalone", path.starts_with("/marketplace/"))
+            .missing("offer.downloads")
+            .missing("offer.revision_id")
+            .missing("offer.owner_id")
+            .missing("offer.sha256")
+            .missing("catalog");
+    }
+    app.get("/store").await.assert_inertia().has_count("offers", 1);
+    app.get(library)
+        .acting_as(&guest)
+        .await
+        .assert_inertia()
+        .has_count("plugins", 0);
+    app.post("/developer/purchases/orchard-paid")
+        .acting_as(&guest)
+        .json(json!({"status":"granted","price_cents":1990}))
+        .await
+        .assert_not_found();
+    app.get(format!("{library}/{id}/sqlite"))
+        .acting_as(&guest)
+        .await
+        .assert_not_found();
+    app.post(&listing)
+        .acting_as(&guest)
+        .json(json!({"listed":false}))
+        .await
+        .assert_forbidden();
+    let other = User::factory().create().await?;
+    app.command(&format!(
+        "marketplace:role {} official --actor maintainer --reason test",
+        other.id
+    ))
+    .await
+    .assert_successful();
+    app.post(&listing)
+        .acting_as(&other)
+        .json(json!({"listed":false}))
+        .await
+        .assert_not_found();
+    for listed in [false, true] {
+        app.post(&listing)
+            .acting_as(&paid.user)
+            .json(json!({"listed":listed}))
+            .await
+            .assert_redirect_to(paid.workspace());
+        app.get(paid.workspace())
+            .acting_as(&paid.user)
+            .await
+            .assert_inertia()
+            .equals("plugin.has_release", true)
+            .equals("plugin.listed", listed);
+        app.get("/store")
+            .await
+            .assert_inertia()
+            .has_count("offers", usize::from(listed));
+        for path in paths {
+            app.get(path).await.assert_status(if listed { 200 } else { 404 });
+        }
+        app.get(library)
+            .acting_as(&paid.user)
+            .await
+            .assert_inertia()
+            .has_count("plugins", 1)
+            .equals("plugins.0.revision_id", id);
+    }
+    app.command(&format!(
+        "marketplace:role {} developer --actor maintainer --reason revoked",
+        paid.user.id
+    ))
+    .await
+    .assert_successful();
+    app.get("/store").await.assert_inertia().has_count("offers", 0);
+    for path in paths {
+        app.get(path).await.assert_not_found();
+    }
+    Ok(())
+}
+
+#[laravel::test(app=isolated_storage)]
+async fn recovery_verifies_library_blobs_without_exporting_them(app: Application) -> laravel::Result<()> {
+    baseline().await?;
+    let author = Author::restricted(&app, "private", 0).await?;
+    let saved = author.submit(&app, "1.0", &["sqlite"]).await?;
+    let file = app::models::revision::variants(saved.id).await?.pop().unwrap();
+    let target = tempfile::tempdir()?;
+    let out = target.path().join("public");
+    app.command_args(["marketplace:recovery", "--export", out.to_str().unwrap()])
+        .await
+        .assert_successful();
+    let catalog = std::fs::read_to_string(out.join("catalog.json"))?;
+    assert!(!catalog.contains(&author.plugin.plugin_key));
+    assert!(
+        !out.join(format!(
+            "packages/sqlite/{}-{}.zip",
+            author.plugin.plugin_key, file.sha256
+        ))
+        .exists()
+    );
+    std::fs::remove_file(snapshot::blob_path(&file.sha256)?)?;
+    app.command("marketplace:recovery --check").await.assert_exit_code(1);
+    app.get(format!("/developer/library/{}/sqlite", saved.id))
+        .acting_as(&author.user)
+        .await
+        .assert_status(503);
     Ok(())
 }

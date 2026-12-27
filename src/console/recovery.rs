@@ -197,11 +197,16 @@ async fn find_snapshot(tx: &mut db::Transaction<'_>, id: u64) -> laravel::Result
 }
 
 async fn verify_quarantine(tx: &mut db::Transaction<'_>) -> laravel::Result<()> {
-    let entries = db::query!(tx, "SELECT DISTINCT private_key,size,sha256 FROM revision_variants")
-        .select_as::<(String, u64, String)>()
-        .await?;
+    let entries = db::query!(
+        tx,
+        "SELECT DISTINCT v.private_key,v.size,v.sha256,
+        EXISTS(SELECT FROM restricted_plugins p WHERE p.revision_id=v.revision_id) AS in_library
+        FROM revision_variants v"
+    )
+    .select_as::<(String, u64, String, bool)>()
+    .await?;
     task::spawn_blocking(move || -> laravel::Result<()> {
-        for (key, size, hash) in entries {
+        for (key, size, hash, in_library) in entries {
             let path = crate::models::revision::quarantine_path(&key)?;
             if !path.symlink_metadata()?.is_file() || !(1..=release::MAX_PACKAGE as u64).contains(&size) {
                 return Err(Error::msg("私有修订附件无效"));
@@ -210,6 +215,14 @@ async fn verify_quarantine(tx: &mut db::Transaction<'_>) -> laravel::Result<()> 
             fs::File::open(path)?.take(size + 1).read_to_end(&mut contents)?;
             if contents.len() as u64 != size || release::sha256(&contents) != hash {
                 return Err(Error::msg("私有修订附件校验失败"));
+            }
+            if in_library {
+                drop(contents);
+                snapshot::verified_bytes(&release::Download {
+                    file: "个人库下载包".into(),
+                    size: size as usize,
+                    sha256: hash,
+                })?;
             }
         }
         Ok(())

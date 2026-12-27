@@ -517,3 +517,66 @@
         margin-top: 16px;
     }
 }
+
+.market.developer {
+    .access-choice {
+        min-width: 0;
+        font-size: 14px;
+        legend {
+            font-weight: 600;
+        }
+        > div {
+            display: grid;
+            grid-auto-flow: column;
+            grid-auto-columns: minmax(0, 1fr);
+            gap: 8px;
+            margin-block: 8px;
+        }
+        label {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 8px;
+            min-height: 48px;
+            padding: 10px 8px;
+            border: 1px solid var(--field);
+            border-radius: 8px;
+            cursor: pointer;
+        }
+        label:has(:checked) {
+            color: var(--accent);
+            background: #edf6f0;
+            border-color: currentColor;
+            font-weight: 600;
+        }
+        input {
+            width: 16px;
+            height: 16px;
+            accent-color: var(--accent);
+        }
+    }
+    .access-label {
+        font-size: 14px;
+        font-weight: 600;
+        color: var(--accent);
+    }
+    .listing-control,
+    .access-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 8px 16px;
+        margin-top: 16px;
+        border-top: 1px solid var(--line);
+        padding-top: 16px;
+        > div {
+            min-width: 0;
+        }
+    }
+    @media (width < 430px) {
+        .access-choice label {
+            flex-direction: column;
+        }
+    }
+}

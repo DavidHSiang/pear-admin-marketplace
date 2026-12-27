@@ -17,12 +17,12 @@ async fn role(
     let actor = actor.trim();
     let reason = reason.trim();
     let role = role.as_str();
-    if !matches!(role, "developer" | "reviewer" | "operator")
+    if !matches!(role, "developer" | "reviewer" | "operator" | "official")
         || actor.is_empty()
         || actor.chars().count() > 255
         || reason.is_empty()
     {
-        console.error("角色须为 developer、reviewer 或 operator，请提供操作者和原因。");
+        console.error("角色须为 developer、reviewer、operator 或 official，请提供操作者和原因。");
         return 2;
     }
     let result = db::transaction(async |tx| {

@@ -1,7 +1,8 @@
 import { useEffect, useRef } from 'react';
 import { Icon, PluginIcon } from '@/components/marketplace/Icons';
 import { Database, StoreFrame } from '@/components/marketplace/StoreFrame';
-import { categories, filterPlugins, formatSize, isCategory, type Plugin } from '@/marketplace/catalog';
+import { categories, filterPlugins, formatSize, isCategory, type Listing, type Offer } from '@/marketplace/catalog';
+import { price } from '@/marketplace/access';
 import { useCatalog } from '@/marketplace/useCatalog';
 import { useStoreFilters } from '@/marketplace/store';
 
@@ -10,7 +11,7 @@ const positions = new Map(
         (id, i) => [id, i],
     ),
 );
-const rank = (plugin: Plugin) => positions.get(plugin.id) ?? positions.size;
+const rank = (plugin: Listing) => positions.get(plugin.id) ?? positions.size;
 
 function remember(id: string, suffix: string) {
     try {
@@ -36,11 +37,11 @@ function restore(suffix: string) {
     }
 }
 
-export default function Store({ catalogUrl }: { catalogUrl: string }) {
+export default function Store({ catalogUrl, offers = [] }: { catalogUrl: string; offers?: Offer[] }) {
     const { catalog, failed, reload } = useCatalog(catalogUrl);
     const { q, db, category, suffix, update } = useStoreFilters();
     const search = useRef<HTMLInputElement>(null);
-    const matches = filterPlugins(catalog?.plugins ?? [], { q, db, category: '' });
+    const matches = filterPlugins(catalog?.plugins ?? [], { q, db, category: '' }, offers);
     const results = matches
         .filter((plugin) => !category || plugin.category === category)
         .sort((a, b) => rank(a) - rank(b));
@@ -122,7 +123,7 @@ export default function Store({ catalogUrl }: { catalogUrl: string }) {
                         <p role="status" className="store-notice">
                             正在加载插件…
                         </p>
-                    ) : !catalog.plugins.length ? (
+                    ) : !catalog.plugins.length && !offers.length ? (
                         <div role="status" className="store-notice">
                             <p>暂无上架插件</p>
                             <button className="primary" onClick={reload}>
@@ -164,7 +165,12 @@ export default function Store({ catalogUrl }: { catalogUrl: string }) {
                                         <p>{plugin.description}</p>
                                         <div className="store-facts">
                                             <span>
-                                                v{plugin.version} · {formatSize(plugin.downloads[db]!.size)}
+                                                v{plugin.version} ·{' '}
+                                                {!('downloads' in plugin) ? (
+                                                    <strong>官方付费 · {price(plugin.price_cents)}</strong>
+                                                ) : (
+                                                    formatSize(plugin.downloads[db]!.size)
+                                                )}
                                             </span>
                                             <span>
                                                 查看详情 <span aria-hidden="true">→</span>

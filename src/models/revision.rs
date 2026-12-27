@@ -233,7 +233,7 @@ pub(crate) async fn new_version(user: &User, plugin_id: u64, version: &str, chan
     .await
 }
 
-async fn locked_head(
+pub(crate) async fn locked_head(
     user: &User,
     plugin_id: u64,
     version_id: u64,
@@ -263,7 +263,9 @@ async fn locked_head(
 }
 
 pub(crate) async fn submit(user: &User, plugin_id: u64, version_id: u64, revision_id: u64) -> laravel::Result<()> {
-    owned_plugin(user, plugin_id).await?;
+    if owned_plugin(user, plugin_id).await?.access == "private" {
+        return super::publication::save_private(user, plugin_id, version_id, revision_id).await;
+    }
     db::transaction(async |tx| {
         let (_, revision) = locked_head(user,plugin_id,version_id,revision_id).await?;
         if revision.state == "submitted" {
