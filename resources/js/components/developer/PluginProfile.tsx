@@ -48,17 +48,14 @@ const visibility = {
 
 export function PluginForm({
     plugin,
-    canPublishPaid,
+    choices,
     close,
 }: {
     plugin: Plugin | null;
-    canPublishPaid: boolean;
+    choices: PluginAccess['access'][];
     close: () => void;
 }) {
     const [access, setAccess] = useState<PluginAccess['access']>(plugin?.access ?? 'free');
-    const choices = (Object.keys(accessLabels) as PluginAccess['access'][]).filter(
-        (key) => key !== 'paid' || canPublishPaid,
-    );
     const pricing = !plugin && access === 'paid';
     return (
         <section className="dev-panel">
@@ -116,9 +113,9 @@ export function PluginForm({
                                 <Notice>{errors.name}</Notice>
                             </div>
                         </div>
-                        {!plugin && (
+                        {!plugin && choices.length > 1 && (
                             <fieldset className="access-choice">
-                                <legend>发布方式{canPublishPaid && '与售价'}（创建后不可修改）</legend>
+                                <legend>发布方式{choices.includes('paid') && '与售价'}（创建后不可修改）</legend>
                                 <div>
                                     {choices.map((key) => (
                                         <label key={key}>

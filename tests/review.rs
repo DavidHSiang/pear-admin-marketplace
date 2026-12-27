@@ -53,14 +53,11 @@ impl Author {
     }
 
     async fn restricted(app: &Application, access: &str, price_cents: i64) -> laravel::Result<Self> {
-        let mut user = User::factory().create().await?;
-        if access == "paid" {
-            let id = user.id;
-            db::query!("UPDATE users SET role='official' WHERE id={id}")
-                .update()
-                .await?;
-            user = User::find_or_fail(id).await?;
-        }
+        let id = User::factory().create().await?.id;
+        db::query!("UPDATE users SET role='official' WHERE id={id}")
+            .update()
+            .await?;
+        let user = User::find_or_fail(id).await?;
         let key = format!("orchard-{access}");
         app.post("/developer/plugins")
             .acting_as(&user)
@@ -954,11 +951,7 @@ async fn listings_expose_only_approved_official_products_and_never_sell_or_share
             .missing("catalog");
     }
     app.get("/store").await.assert_inertia().has_count("offers", 1);
-    app.get(library)
-        .acting_as(&guest)
-        .await
-        .assert_inertia()
-        .has_count("plugins", 0);
+    app.get(library).acting_as(&guest).await.assert_not_found();
     app.post("/developer/purchases/orchard-paid")
         .acting_as(&guest)
         .json(json!({"status":"granted","price_cents":1990}))
@@ -1017,6 +1010,18 @@ async fn listings_expose_only_approved_official_products_and_never_sell_or_share
     ))
     .await
     .assert_successful();
+    let former = User::find_or_fail(paid.user.id).await?;
+    app.get(library)
+        .acting_as(&former)
+        .await
+        .assert_inertia()
+        .equals("user.show_library", true)
+        .has_count("plugins", 1)
+        .equals("plugins.0.access", "paid");
+    app.get(format!("{library}/{id}/sqlite"))
+        .acting_as(&former)
+        .await
+        .assert_ok();
     app.get("/store").await.assert_inertia().has_count("offers", 0);
     for path in paths {
         app.get(path).await.assert_not_found();
@@ -1050,5 +1055,85 @@ async fn recovery_verifies_library_blobs_without_exporting_them(app: Application
         .acting_as(&author.user)
         .await
         .assert_status(503);
+    Ok(())
+}
+
+#[laravel::test(app=isolated_storage)]
+async fn private_revisions_are_hidden_and_preserved_when_an_official_loses_access(
+    app: Application,
+) -> laravel::Result<()> {
+    baseline().await?;
+    let author = Author::restricted(&app, "private", 0).await?;
+    let saved = author.submit(&app, "1.0", &["sqlite"]).await?;
+    let next = author.ready(&app, "2.0", &["sqlite"]).await?;
+    let id = author.user.id;
+    let workspace = author.workspace();
+    let zip = format!("/developer/library/{}/sqlite", saved.id);
+    let revisions = format!("{workspace}/versions/{}/revisions", next.version_id);
+    let another = Author::restricted(&app, "paid", 1990).await?;
+    app.get(&zip).acting_as(&another.user).await.assert_not_found();
+    app.get(&workspace).acting_as(&another.user).await.assert_not_found();
+
+    app.command(&format!(
+        "marketplace:role {id} developer --actor maintainer --reason revoked"
+    ))
+    .await
+    .assert_successful();
+    let former = User::find_or_fail(id).await?;
+    app.get("/developer")
+        .acting_as(&former)
+        .await
+        .assert_inertia()
+        .equals("can_publish_private", false)
+        .equals("user.show_library", false)
+        .has_count("plugins", 0);
+    app.get("/developer/library")
+        .acting_as(&former)
+        .await
+        .assert_not_found();
+    app.get(&workspace).acting_as(&former).await.assert_not_found();
+    app.patch(&workspace)
+        .acting_as(&former)
+        .json(json!({"name":"泄露"}))
+        .await
+        .assert_not_found();
+    for path in [
+        format!("{workspace}/versions"),
+        revisions,
+        author.submission_path(&next),
+    ] {
+        app.post(path).acting_as(&former).await.assert_not_found();
+    }
+    for method in [Method::GET, Method::HEAD] {
+        app.request(method, &zip)
+            .acting_as(&former)
+            .await
+            .assert_not_found()
+            .assert_header_missing("content-disposition");
+    }
+    app.assert_database_has("plugin_revisions", json!({"id":next.id,"state":"ready"}))
+        .await;
+    app.assert_database_has(
+        "plugins",
+        json!({"id":author.plugin.id,"access":"private","restricted_revision_id":saved.id}),
+    )
+    .await;
+    app.command(&format!(
+        "marketplace:role {id} official --actor maintainer --reason restored"
+    ))
+    .await
+    .assert_successful();
+    let restored = User::find_or_fail(id).await?;
+    app.get("/developer/library")
+        .acting_as(&restored)
+        .await
+        .assert_inertia()
+        .has_count("plugins", 1)
+        .equals("plugins.0.revision_id", saved.id);
+    app.get(&zip).acting_as(&restored).await.assert_ok();
+    app.post(author.submission_path(&next))
+        .acting_as(&restored)
+        .await
+        .assert_redirect_to(&workspace);
     Ok(())
 }

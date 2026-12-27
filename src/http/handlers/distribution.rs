@@ -76,7 +76,7 @@ pub async fn restricted(
     Params((revision, driver)): Params<(u64, String)>,
     request: Request,
 ) -> laravel::Result<Response> {
-    let Some(file) = access::download(user.id, revision, &driver).await? else {
+    let Some(file) = access::download(&user, revision, &driver).await? else {
         return Ok(unavailable(StatusCode::NOT_FOUND));
     };
     let Some(bytes) = verified_package(file.size, &file.sha256).await else {
@@ -89,7 +89,8 @@ pub async fn restricted(
         if !withdrawal::file_allowed(tx, &path, &file.sha256).await? {
             return Ok(false);
         }
-        let current = access::download(user.id, revision, &driver).await?;
+        let actor = user.lock_verified(tx).await?;
+        let current = access::download(&actor, revision, &driver).await?;
         Ok(current.is_some_and(|f| f.sha256 == file.sha256 && f.size == file.size))
     })
     .await;

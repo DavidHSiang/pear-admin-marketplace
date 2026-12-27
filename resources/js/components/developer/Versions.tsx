@@ -108,7 +108,7 @@ function useRevisionStatus(revisionId: number | undefined, pending: boolean) {
             return false;
         };
         router.reload({
-            only: ['versions', 'plugin', 'user', 'can_publish_paid'],
+            only: ['versions', 'plugin', 'plugins', 'user', 'can_publish_paid', 'can_publish_private'],
             onStart: () => setBusy(true),
             onFinish: () => setBusy(false),
             onSuccess: () => setFailed(undefined),

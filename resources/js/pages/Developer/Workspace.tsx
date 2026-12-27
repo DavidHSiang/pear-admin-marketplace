@@ -1,7 +1,7 @@
 import { Link } from '@inertiajs/react';
 import { useLayoutEffect, useState } from 'react';
 import { DeveloperShell, Logout } from '@/components/developer/DeveloperShell';
-import { accessLabel } from '@/marketplace/access';
+import { accessLabel, type PluginAccess } from '@/marketplace/access';
 import { PluginForm, PluginProfile, type Plugin, type PluginSummary } from '@/components/developer/PluginProfile';
 import { Icon, PluginIcon } from '@/components/marketplace/Icons';
 
@@ -16,19 +16,25 @@ type WorkspaceProps = {
     status: string | null;
     versions?: Version[];
     can_publish_paid?: boolean;
+    can_publish_private?: boolean;
 };
 
 export default function Workspace({
     user,
-    plugins,
+    plugins: allPlugins,
     plugin,
     status,
     versions = [],
     can_publish_paid: canPublishPaid = false,
+    can_publish_private: canPublishPrivate = false,
 }: WorkspaceProps) {
     const [editor, setEditor] = useState<'create' | 'edit' | null>(null);
-    const active = editor === 'create' ? null : plugin;
-    const showList = !editor && !active;
+    const choices: PluginAccess['access'][] = ['free'];
+    if (canPublishPrivate) choices.push('private');
+    if (canPublishPaid) choices.push('paid');
+    const plugins = canPublishPrivate ? allPlugins : allPlugins.filter((item) => item.access !== 'private');
+    const active = editor === 'create' || (plugin?.access === 'private' && !canPublishPrivate) ? null : plugin;
+    const showList = editor !== 'create' && !active;
     const readOnly = active?.access === 'paid' && !canPublishPaid;
     useLayoutEffect(() => {
         if (editor) document.getElementById(editor === 'create' ? 'plugin-key' : 'plugin-name')?.focus();
@@ -77,11 +83,11 @@ export default function Workspace({
                             返回列表
                         </Link>
                     )}
-                    {editor && !readOnly ? (
+                    {editor && !showList && !readOnly ? (
                         <PluginForm
-                            key={editor + String(canPublishPaid)}
+                            key={editor + choices.join('-')}
                             plugin={active}
-                            canPublishPaid={canPublishPaid}
+                            choices={choices}
                             close={() => setEditor(null)}
                         />
                     ) : active ? (

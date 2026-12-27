@@ -10,9 +10,7 @@ fn profile(key: &str, access: &str, cents: i64) -> Value {
 }
 
 #[laravel::test]
-async fn only_verified_official_accounts_can_create_and_maintain_paid_products(
-    app: Application,
-) -> laravel::Result<()> {
+async fn only_verified_official_accounts_can_create_private_or_paid_plugins(app: Application) -> laravel::Result<()> {
     let user = User::factory().create().await?;
     let id = user.id;
     let unverified = User::factory().unverified().create().await?;
@@ -24,6 +22,11 @@ async fn only_verified_official_accounts_can_create_and_maintain_paid_products(
     .await
     .assert_failed();
     app.get(LIBRARY).await.assert_redirect_to("/login");
+    app.post(PLUGINS)
+        .acting_as(&unverified)
+        .json(profile("secret", "private", 0))
+        .await
+        .assert_forbidden();
     app.get(LIBRARY)
         .acting_as(&unverified)
         .await
@@ -41,7 +44,20 @@ async fn only_verified_official_accounts_can_create_and_maintain_paid_products(
             .assert_ok()
             .assert_inertia()
             .equals("access_version", 1)
-            .equals("can_publish_paid", role == "official");
+            .equals("can_publish_paid", role == "official")
+            .equals("can_publish_private", role == "official")
+            .equals("user.show_library", role == "official");
+        if role != "official" {
+            let mut private = profile("secret", "private", 0);
+            private["role"] = json!("official");
+            private["can_publish_private"] = json!(true);
+            app.post(PLUGINS)
+                .acting_as(&actor)
+                .json(private)
+                .await
+                .assert_forbidden();
+            app.get(LIBRARY).acting_as(&actor).await.assert_not_found();
+        }
         let mut input = form.clone();
         input["role"] = json!("official");
         input["can_publish_paid"] = json!(true);

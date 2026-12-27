@@ -1,4 +1,5 @@
 use laravel::auth::{Authenticatable, MustVerifyEmail, RememberToken};
+use laravel::db;
 use laravel::hash::PasswordHash;
 use laravel::model::{Faker, IntoCreate, create, factory, model};
 use laravel::time::Timestamp;
@@ -22,9 +23,25 @@ pub struct User {
 }
 
 impl User {
+    pub fn can_publish_private(&self) -> bool {
+        self.email_verified_at.is_some() && self.role == "official"
+    }
+
+    // Upload validation and ZIP verification may outlive an account role change.
+    pub(crate) async fn lock_verified(&self, tx: &mut db::Transaction<'_>) -> laravel::Result<Self> {
+        let id = self.id;
+        db::query!(
+            tx,
+            "SELECT * FROM users WHERE id={id} AND email_verified_at IS NOT NULL FOR SHARE"
+        )
+        .select_one_as::<Self>()
+        .await?
+        .ok_or_else(|| laravel::abort(404))
+    }
+
     pub async fn can_publish_paid(&self) -> laravel::Result<bool> {
         let id = self.id;
-        Ok(laravel::db::query!("SELECT id FROM paid_publishers WHERE id={id}")
+        Ok(db::query!("SELECT id FROM paid_publishers WHERE id={id}")
             .scalar::<u64>()
             .await?
             .is_some())

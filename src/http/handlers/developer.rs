@@ -41,8 +41,10 @@ struct PluginSummary {
 
 async fn workspace(user: User, plugin: Option<Plugin>) -> laravel::Result<Page> {
     let owner = user.id;
+    let can_publish_private = user.can_publish_private();
     let plugins = db::query!(
-        "SELECT id,plugin_key,name,category,access,price_cents FROM plugins WHERE owner_id={owner} ORDER BY id DESC"
+        "SELECT id,plugin_key,name,category,access,price_cents FROM plugins
+        WHERE owner_id={owner} AND (access<>'private' OR {can_publish_private}) ORDER BY id DESC"
     )
     .select_as::<PluginSummary>()
     .await?;
@@ -56,10 +58,10 @@ async fn workspace(user: User, plugin: Option<Plugin>) -> laravel::Result<Page> 
         data
     });
     let can_publish_paid = user.can_publish_paid().await?;
-    let user = json!({"id":user.id,"name":user.name,"email":user.email,"role":user.role});
+    let user = super::access::account(&user).await?;
     Ok(inertia::render(
         "Developer/Workspace",
-        props! {user, plugins, plugin, versions, can_publish_paid, access_version => 1},
+        props! {user, plugins, plugin, versions, can_publish_private, can_publish_paid, access_version => 1},
     ))
 }
 
@@ -97,6 +99,7 @@ pub async fn store(Authenticated(user): Authenticated<User>, Valid(form): Valid<
     form.validate_metadata(key)?;
     let access = form.access.as_deref().unwrap_or("free");
     let price_cents = form.price_cents.unwrap_or(0);
+    laravel::abort_unless(access != "private" || user.can_publish_private(), 403)?;
     laravel::abort_unless(access != "paid" || user.can_publish_paid().await?, 403)?;
     match access {
         "free" | "private" if price_cents == 0 => (),

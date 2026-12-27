@@ -1,6 +1,6 @@
 # Pear Admin Marketplace
 
-基于 Laravel for Rust 0.5、PostgreSQL、Inertia 和 React 的独立插件市场。网站、Pear Admin 后台和 `pear-admin-laravel init` 共用公开免费目录。网站还提供个人插件库和官方付费商品展示。
+基于 Laravel for Rust 0.5、PostgreSQL、Inertia 和 React 的独立插件市场。网站、Pear Admin 后台和 `pear-admin-laravel init` 共用公开免费目录。网站还提供官方账号的个人插件库和付费商品展示。
 
 ## 本地启动
 
@@ -37,12 +37,14 @@ npm run dev
 | 类型 | 谁可以创建 | 校验通过后 | 下载范围 |
 | --- | --- | --- | --- |
 | 公开免费 | 已验证账号 | 提交人工审核，通过后进入公开目录 | 所有人 |
-| 私有 | 已验证账号 | 点击「存入个人库」，无需人工审核 | 仅作者本人 |
+| 私有 | 已验证的官方发布账号 | 点击「存入个人库」，无需人工审核 | 仅保有官方身份的作者本人 |
 | 官方付费 | 已验证的官方发布账号 | 提交独立审核，通过后展示资料和价格，作者可上下架 | 仅作者本人，暂未开放购买 |
 
-从[个人插件库](http://127.0.0.1:8000/developer/library)可按数据库类型下载当前版本。新版本在保存或审核通过前不替换现有版本。发布方式和价格在创建时确定。价格以人民币元输入，支持 0.01 至 999999.99 元。已公开插件沿用原有访问方式。
+普通开发者可以公开发布免费插件。若只需留存源码，运行 `pear-admin-laravel plugin build` 即可在本机生成 ZIP，无需登录或上传。
 
-配合开发版脚手架，在新插件的目录中执行以下命令。请将 `article` 换成实际插件 ID。
+官方发布账号可在[个人插件库](http://127.0.0.1:8000/developer/library)按数据库类型下载当前版本。新版本在保存或审核通过前不替换现有版本。发布方式和价格在创建时确定。价格以人民币元输入，支持 0.01 至 999999.99 元。已公开插件沿用原有访问方式。
+
+使用开发版脚手架和本机市场的[官方发布账号](docs/OPERATIONS.md#账号与职责)，在新插件的目录中执行以下命令。请将 `article` 换成实际插件 ID。
 
 ```bash
 export PEAR_MARKETPLACE_URL=http://127.0.0.1:8000
@@ -51,7 +53,7 @@ pear-admin-laravel plugin publish --access private
 pear-admin-laravel plugin download article --driver sqlite --output-dir ../downloads
 ```
 
-[官方发布账号](docs/OPERATIONS.md#账号与职责)可以在另一个新插件目录使用 `pear-admin-laravel plugin publish --access paid --price 19.90`。市场尚未接入支付，商品详情仅展示价格。私有和付费插件不会写入公开下载目录、静态导出、嵌入市场或项目初始化向导。
+官方发布账号可以在另一个新插件目录使用 `pear-admin-laravel plugin publish --access paid --price 19.90`。市场尚未接入支付，商品详情仅展示价格。私有和付费插件不会写入公开下载目录、静态导出、嵌入市场或项目初始化向导。
 
 从市场服务 v1.0.1 起，CLI 登录时可向 `POST /login` 传入 `"remember": true`。同一台电脑上的同一系统用户可在不同项目中复用该市场的登录状态，最长 400 天。退出该账号或更改密码会撤销长期登录。旧版客户端和网页登录默认只使用普通会话。
 

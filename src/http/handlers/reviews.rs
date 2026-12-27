@@ -37,7 +37,7 @@ async fn workspace(user: User, selected: Option<u64>) -> laravel::Result<Page> {
     } else {
         None
     };
-    let user = json!({"id":user.id,"name":user.name,"email":user.email,"role":user.role});
+    let user = super::access::account(&user).await?;
     Ok(inertia::render("Reviews", props! {user,queue,detail}))
 }
 

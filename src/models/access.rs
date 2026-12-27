@@ -1,3 +1,4 @@
+use super::User;
 use laravel::db;
 use serde::Serialize;
 
@@ -35,12 +36,24 @@ pub(crate) struct LibraryItem {
     downloads: db::Json<serde_json::Value>,
 }
 
-pub(crate) async fn library(user: u64) -> laravel::Result<Vec<LibraryItem>> {
+pub(crate) async fn has_paid_release(owner: u64) -> laravel::Result<bool> {
+    Ok(
+        db::query!("SELECT EXISTS(SELECT FROM restricted_plugins WHERE owner_id={owner} AND access='paid')")
+            .scalar::<bool>()
+            .await?
+            == Some(true),
+    )
+}
+
+pub(crate) async fn library(user: &User) -> laravel::Result<Vec<LibraryItem>> {
+    let owner = user.id;
+    let private = user.can_publish_private();
     db::query!(
         "SELECT p.plugin_key,p.name,p.version,p.access,p.price_cents,p.revision_id,
             (SELECT jsonb_agg(jsonb_build_object('driver',driver,'size',size,'sha256',sha256) ORDER BY driver)
              FROM revision_variants WHERE revision_id=p.revision_id) AS downloads
-         FROM restricted_plugins p WHERE p.owner_id={user} ORDER BY p.revision_id DESC"
+         FROM restricted_plugins p WHERE p.owner_id={owner} AND (p.access='paid' OR {private})
+         ORDER BY p.revision_id DESC"
     )
     .select_as()
     .await
@@ -53,14 +66,17 @@ pub(crate) struct Download {
     pub sha256: String,
 }
 
-pub(crate) async fn download(user: u64, revision: u64, driver: &str) -> laravel::Result<Option<Download>> {
+pub(crate) async fn download(user: &User, revision: u64, driver: &str) -> laravel::Result<Option<Download>> {
+    let owner = user.id;
+    let private = user.can_publish_private();
     if revision > i64::MAX as u64 || !crate::release::DRIVERS.contains(&driver) {
         return Ok(None);
     }
     db::query!(
         "SELECT p.plugin_key,f.size,f.sha256 FROM restricted_plugins p
         JOIN revision_variants f ON f.revision_id=p.revision_id
-        WHERE p.owner_id={user} AND p.revision_id={revision} AND f.driver={driver}"
+        WHERE p.owner_id={owner} AND (p.access='paid' OR {private})
+        AND p.revision_id={revision} AND f.driver={driver}"
     )
     .select_one_as()
     .await

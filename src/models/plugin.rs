@@ -65,7 +65,10 @@ impl PluginPolicy {
 
 impl PluginPolicy {
     fn owned_by(user: &User, plugin: &Plugin) -> Access {
-        if plugin.owner_id == user.id && user.email_verified_at.is_some() {
+        if plugin.owner_id == user.id
+            && user.email_verified_at.is_some()
+            && (plugin.access != "private" || user.can_publish_private())
+        {
             Access::allow()
         } else {
             Access::deny_as_not_found()

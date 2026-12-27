@@ -33,10 +33,13 @@ target/release/pear-admin-marketplace schedule:run
 ```bash
 cargo run --locked -- marketplace:role 2 reviewer --actor maintainer --reason '负责插件审核'
 cargo run --locked -- marketplace:role 3 operator --actor maintainer --reason '负责下架和撤回'
-cargo run --locked -- marketplace:role 4 official --actor maintainer --reason '负责官方付费商品发布'
+cargo run --locked -- marketplace:role 4 official --actor maintainer --reason '管理官方私有插件及付费商品'
 ```
 
-每个账号只有一个角色。请使用单独的已验证账号发布官方付费插件，保留独立审核人。角色变更会替换原有角色。撤销 `official` 后，该账号的付费商品停止对外展示，待审版本不可发布，工作台仍可查看自己的插件。重新授予资格后，之前处于上架状态的商品会恢复展示。下架商品可由原官方作者在工作台重新上架。
+每个账号只有一个角色。请使用单独的已验证账号管理官方插件，保留独立审核人。角色变更会替换原有角色。
+
+- 私有插件只允许已验证且具有 `official` 角色的作者本人创建、管理和下载。其他官方账号也无法读取。撤销角色后，旧资料、版本和 ZIP 仍会保留，工作台和个人库不再展示，旧下载链接返回 404。恢复原账号的官方角色后可以重新访问。
+- 付费和私有发布资格分别判断。撤销 `official` 后，该账号的付费商品停止对外展示，待审版本不可发布，已发布的付费包仍可由原作者查看和下载。重新授予资格后，之前处于上架状态的商品会恢复展示。下架商品可由原官方作者在工作台重新上架。
 
 新版本先执行 `cargo run --locked -- migrate`，再使用同步构建的服务、队列和页面。现有插件默认为公开免费。付费发布资格集中在 `paid_publishers` 数据库视图，工作台、API、审核和市场展示共同使用这项判断。当前仅已验证的官方账号符合条件，未开放交易。个人库下载必须经过 `/developer/library/` 的登录检查。请勿把文件存储目录暴露为静态资源，备份需包含完整的 `MARKET_STORAGE`。
 

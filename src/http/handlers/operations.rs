@@ -48,7 +48,7 @@ pub async fn index(Authenticated(user): Authenticated<User>, Query(query): Query
         _ => None,
     };
     let filters = json!({"from":query.from,"to":query.to,"actor":query.actor,"revision":query.revision});
-    let user = json!({"id":user.id,"name":user.name,"email":user.email,"role":user.role});
+    let user = super::access::account(&user).await?;
     Ok(inertia::render(
         "Operations",
         props! {user, filters, packages, events, preview},

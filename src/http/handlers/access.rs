@@ -5,16 +5,16 @@ use laravel::{
 };
 use serde_json::json;
 
-fn account(user: &User) -> serde_json::Value {
-    json!({"id":user.id,"name":user.name,"email":user.email,"role":user.role})
+pub(super) async fn account(user: &User) -> laravel::Result<serde_json::Value> {
+    let show_library = user.can_publish_private() || access::has_paid_release(user.id).await?;
+    Ok(json!({"id":user.id,"name":user.name,"email":user.email,"role":user.role,"show_library":show_library}))
 }
 
 pub async fn library(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
-    let plugins = access::library(user.id).await?;
-    Ok(inertia::render(
-        "Developer/Library",
-        props! {user => account(&user),plugins},
-    ))
+    let plugins = access::library(&user).await?;
+    laravel::abort_unless(user.can_publish_private() || !plugins.is_empty(), 404)?;
+    let user = account(&user).await?;
+    Ok(inertia::render("Developer/Library", props! {user,plugins}))
 }
 
 #[laravel::input]

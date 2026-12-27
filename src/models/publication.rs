@@ -383,7 +383,9 @@ pub(crate) async fn save_private(
         {
             invalid!(revision_id => "当前修订或校验结果已变化，请重新校验。");
         }
-        let owner = user.id;
+        let actor = user.lock_verified(tx).await?;
+        laravel::abort_unless(actor.can_publish_private(), 404)?;
+        let owner = actor.id;
         let previous = plugin.restricted_revision_id;
         let number = &version.version;
         let changed = db::query!(
