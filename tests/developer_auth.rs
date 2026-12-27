@@ -5,6 +5,7 @@ mod roles;
 
 use app::models::User;
 use laravel::{auth::VerificationEmail, mail, testing::prelude::*};
+use serde_json::json;
 
 fn registration() -> [(&'static str, &'static str); 4] {
     [
@@ -81,8 +82,68 @@ async fn an_author_verifies_signs_out_and_logs_back_in(app: Application) -> lara
         .await
         .assert_redirect_to("/login");
     let login = app.post("/login").form([registration()[1], registration()[2]]).await;
-    login.assert_authenticated_as(&user).assert_redirect_to("/developer");
+    login
+        .assert_authenticated_as(&user)
+        .assert_redirect_to("/developer")
+        .assert_cookie_missing("remember_web");
     app.get("/developer").with_cookies_from(&login).await.assert_ok();
+    Ok(())
+}
+
+#[laravel::test]
+async fn remembered_cli_login_restores_the_workspace_until_logout(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let login = app
+        .post("/login")
+        .json(json!({"email": user.email, "password": "password", "remember": true}))
+        .await;
+    login.assert_authenticated_as(&user).assert_redirect_to("/developer");
+    let remember = login.cookie("remember_web").expect("persistent login cookie");
+
+    app.travel(7.days());
+    let restored = app.get("/developer").cookie("remember_web", &remember).await;
+    restored
+        .assert_ok()
+        .assert_authenticated_as(&user)
+        .assert_inertia()
+        .equals("user.id", user.id);
+    app.get("/developer")
+        .with_cookies_from(&restored)
+        .await
+        .assert_authenticated_as(&user);
+
+    app.post("/logout")
+        .with_cookies_from(&restored)
+        .cookie("remember_web", &remember)
+        .await
+        .assert_redirect_to("/login")
+        .assert_cookie_expired("remember_web");
+    app.get("/developer")
+        .cookie("remember_web", &remember)
+        .await
+        .assert_guest()
+        .assert_redirect_to("/login");
+    Ok(())
+}
+
+#[laravel::test]
+async fn persistent_login_requires_valid_credentials_and_explicit_opt_in(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    app.post("/login")
+        .json(json!({"email": user.email, "password": "password", "remember": "invalid"}))
+        .await
+        .assert_invalid(&["remember"])
+        .assert_cookie_missing("remember_web");
+    app.post("/login")
+        .json(json!({"email": user.email, "password": "wrong", "remember": true}))
+        .await
+        .assert_invalid(&["email"])
+        .assert_cookie_missing("remember_web");
+    app.post("/login")
+        .json(json!({"email": user.email, "password": "password", "remember": false}))
+        .await
+        .assert_authenticated_as(&user)
+        .assert_cookie_missing("remember_web");
     Ok(())
 }
 

@@ -76,10 +76,13 @@ pub mod sessions {
         email: String,
         #[validate(required)]
         password: Password,
+        #[serde(default)]
+        remember: bool,
     }
 
     pub async fn store(auth: Auth<User>, Valid(form): Valid<Login>) -> laravel::Result<Redirect> {
         auth.attempt(&form.email, &form.password)
+            .remember(form.remember)
             .throttle(Limit::per_minute(5))
             .await?;
         Ok(Redirect::intended(home, ()))
