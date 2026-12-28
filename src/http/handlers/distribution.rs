@@ -40,8 +40,16 @@ pub async fn index(request: Request) -> laravel::Result<Response> {
 }
 
 pub async fn themes() -> laravel::Result<Response> {
-    let catalog = match themes::catalog(false).await {
-        Ok(themes) => serde_json::json!({"format":1,"themes":themes}).to_string(),
+    directory(true).await
+}
+
+pub async fn themes_v2() -> laravel::Result<Response> {
+    directory(false).await
+}
+
+async fn directory(legacy: bool) -> laravel::Result<Response> {
+    let catalog = match themes::directory(legacy).await {
+        Ok(catalog) => catalog,
         Err(error) => {
             laravel::report(error);
             return Ok(unavailable(StatusCode::SERVICE_UNAVAILABLE));

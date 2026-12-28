@@ -69,6 +69,7 @@ impl PluginPolicy {
     fn owned_by(user: &User, plugin: &Plugin) -> Access {
         if plugin.owner_id == user.id
             && user.email_verified_at.is_some()
+            && (plugin.plugin_key != "photo" || user.is_official())
             && (plugin.access != "private" || user.can_publish_private())
         {
             Access::allow()

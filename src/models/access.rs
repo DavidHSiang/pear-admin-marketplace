@@ -27,6 +27,8 @@ pub(crate) async fn offers(key: Option<&str>) -> laravel::Result<Vec<Offer>> {
 
 #[derive(Serialize, db::FromRow)]
 pub(crate) struct LibraryItem {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target: Option<String>,
     kind: String,
     plugin_key: String,
     name: String,
@@ -50,10 +52,11 @@ pub(crate) async fn library(user: &User) -> laravel::Result<Vec<LibraryItem>> {
     let owner = user.id;
     let private = user.can_publish_private();
     db::query!(
-        "SELECT x.kind,p.plugin_key,p.name,p.version,p.access,p.price_cents,p.revision_id,
+        "SELECT x.kind,r.target,p.plugin_key,p.name,p.version,p.access,p.price_cents,p.revision_id,
             (SELECT jsonb_agg(jsonb_build_object('driver',driver,'size',size,'sha256',sha256) ORDER BY driver)
              FROM revision_variants WHERE revision_id=p.revision_id) AS downloads
-         FROM restricted_plugins p JOIN plugins x ON x.plugin_key=p.plugin_key WHERE p.owner_id={owner} AND (p.access='paid' OR {private})
+         FROM restricted_plugins p JOIN plugins x ON x.plugin_key=p.plugin_key
+         JOIN plugin_revisions r ON r.id=p.revision_id WHERE p.owner_id={owner} AND (p.access='paid' OR {private})
          ORDER BY p.revision_id DESC"
     )
     .select_as()

@@ -4,10 +4,11 @@ import { PortalHeader, type PortalUser } from '@/components/developer/PortalHead
 import { Digest, ThemePreview } from '@/components/developer/RevisionSummary';
 import { accessLabel } from '@/marketplace/access';
 import { formatSize } from '@/marketplace/catalog';
-import { variants as drivers, type VariantKey as Driver } from '@/types/revision';
+import { variants as drivers, themeTargets, type ThemeTarget, type VariantKey as Driver } from '@/types/revision';
 
 type AuthorizedPlugin = {
     kind: 'theme' | 'plugin';
+    target?: ThemeTarget;
     plugin_key: string;
     name: string;
     version: string;
@@ -29,6 +30,7 @@ function Authorized({ plugin }: { plugin: AuthorizedPlugin }) {
             <h2>{plugin.name}</h2>
             {plugin.kind === 'theme' && <ThemePreview id={plugin.revision_id} name={plugin.name} />}
             <p className="hint">
+                {plugin.target && themeTargets[plugin.target] + ' · '}
                 {plugin.plugin_key} · v{plugin.version} · {accessLabel(plugin)}
             </p>
             {plugin.downloads.map((item) => (

@@ -40,6 +40,10 @@ use serde::Serialize;
 
 #[derive(db::FromRow, Serialize)]
 pub(crate) struct Item {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub previous_target: Option<String>,
     pub kind: String,
     pub id: u64,
     pub revision_no: i32,
@@ -60,12 +64,15 @@ pub(crate) async fn queue(user: &User) -> laravel::Result<Vec<Item>> {
     laravel::abort_unless(user.is_reviewer(), 403)?;
     let reviewer = user.id;
     db::query!("SELECT r.id, r.revision_no, r.version_id, v.version, p.plugin_key, r.metadata->>'name' AS name,
+        r.target, (SELECT target FROM plugin_revisions WHERE id=p.restricted_revision_id) AS previous_target,
         p.kind, p.access, p.price_cents, p.restricted_revision_id, a.name AS author, r.submitted_at,
         COALESCE((SELECT jsonb_agg(driver ORDER BY driver) FROM revision_variants WHERE revision_id=r.id),'[]'::jsonb) AS drivers
         FROM plugin_versions v JOIN plugin_revisions r ON r.id=v.head_revision_id AND r.version_id=v.id
         JOIN plugins p ON p.id=v.plugin_id JOIN users a ON a.id=r.author_id
         WHERE (p.access='free' OR (p.access='paid' AND r.author_id=p.owner_id AND r.submitted_by=p.owner_id
             AND EXISTS(SELECT FROM paid_publishers WHERE id=p.owner_id)))
+            AND (p.plugin_key<>'photo' OR (r.author_id=p.owner_id AND r.submitted_by=p.owner_id
+                AND EXISTS(SELECT FROM users WHERE id=p.owner_id AND role='official' AND email_verified_at IS NOT NULL)))
             AND r.state='submitted' AND v.published_revision_id IS NULL AND r.submitted_at IS NOT NULL
             AND r.author_id<>{reviewer} AND r.submitted_by<>{reviewer} AND p.owner_id<>{reviewer}
         ORDER BY r.submitted_at, r.id").select_as().await
@@ -80,6 +87,8 @@ pub(crate) async fn submission(user: &User, id: u64) -> laravel::Result<Revision
         JOIN plugins p ON p.id=v.plugin_id
         WHERE (p.access='free' OR (p.access='paid' AND r.author_id=p.owner_id AND r.submitted_by=p.owner_id
             AND EXISTS(SELECT FROM paid_publishers WHERE id=p.owner_id)))
+            AND (p.plugin_key<>'photo' OR (r.author_id=p.owner_id AND r.submitted_by=p.owner_id
+                AND EXISTS(SELECT FROM users WHERE id=p.owner_id AND role='official' AND email_verified_at IS NOT NULL)))
             AND r.id={id} AND r.state='submitted' AND v.head_revision_id=r.id AND v.published_revision_id IS NULL
             AND r.author_id<>{reviewer} AND r.submitted_by<>{reviewer} AND p.owner_id<>{reviewer}"
     )
@@ -140,10 +149,19 @@ pub(crate) async fn lock_submission(tx: &mut db::Transaction<'_>, actor: u64, id
         404,
     )?;
 
-    if access == "paid" {
-        let publisher = db::query!(tx, "SELECT id FROM paid_publishers WHERE id={owner} FOR SHARE")
+    if access == "paid" || plugin_key == "photo" {
+        let publisher = if plugin_key == "photo" {
+            db::query!(
+                tx,
+                "SELECT id FROM users WHERE id={owner} AND role='official' AND email_verified_at IS NOT NULL FOR SHARE"
+            )
             .scalar::<u64>()
-            .await?;
+            .await?
+        } else {
+            db::query!(tx, "SELECT id FROM paid_publishers WHERE id={owner} FOR SHARE")
+                .scalar::<u64>()
+                .await?
+        };
         laravel::abort_unless(
             publisher == Some(owner) && submission.author_id == owner && submission.submitted_by == Some(owner),
             404,

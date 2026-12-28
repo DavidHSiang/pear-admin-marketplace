@@ -1,5 +1,8 @@
 import { drivers, type Category } from '@/marketplace/catalog';
 
+export const themeTargets = { frontend: '前台主题', admin: '后台主题', both: '全站主题' } as const;
+export type ThemeTarget = keyof typeof themeTargets;
+
 export const variants = { ...drivers, universal: '通用主题' } as const;
 export type VariantKey = keyof typeof variants;
 
@@ -20,6 +23,7 @@ export type Issue = { field: string; reason: string };
 export type Report = { ok: boolean; issues: Issue[]; variants: { driver: VariantKey; ok: boolean; issues: Issue[] }[] };
 
 export type Revision = {
+    target?: ThemeTarget;
     id: number;
     version_id: number;
     revision_no: number;

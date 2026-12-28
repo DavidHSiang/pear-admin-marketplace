@@ -23,8 +23,12 @@ pub struct User {
 }
 
 impl User {
-    pub fn can_publish_private(&self) -> bool {
+    pub fn is_official(&self) -> bool {
         self.email_verified_at.is_some() && self.role == "official"
+    }
+
+    pub fn can_publish_private(&self) -> bool {
+        self.is_official()
     }
 
     // Upload validation and ZIP verification may outlive an account role change.

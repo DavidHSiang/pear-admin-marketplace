@@ -262,6 +262,7 @@ async fn verify_history(tx: &mut db::Transaction<'_>, current: &Snapshot) -> lar
                 JOIN plugin_versions v ON v.plugin_id=p.id AND v.version=i.version
                 JOIN revision_variants f ON f.revision_id=v.published_revision_id AND f.driver=i.driver
                 JOIN theme_previews t ON t.revision_id=f.revision_id AND t.sha256=f.sha256
+                JOIN plugin_revisions r ON r.id=t.revision_id AND r.target=COALESCE(a.details->>'target','admin')
                 JOIN packages b ON b.id=i.package_id AND b.sha256=f.sha256 AND b.size=f.size
                 WHERE i.driver='universal' AND a.action='theme_published' AND a.revision_id=i.revision_id
                 AND i.revision_id=v.published_revision_id AND p.kind='theme' AND p.access='free'

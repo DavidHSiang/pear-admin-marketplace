@@ -53,6 +53,11 @@ pub mod versions {
         if plugin.kind == "theme" && (form.version.len() > 64 || semver::Version::parse(&form.version).is_err()) {
             invalid!(version => "请使用语义化版本号，例如 1.0.0。");
         }
+        if plugin.plugin_key == "photo"
+            && !semver::Version::parse(&form.version).is_ok_and(|version| version >= semver::Version::new(3, 0, 0))
+        {
+            invalid!(version => "独立图库请使用 3.0.0 或更高的语义化版本号。");
+        }
         let changelog = form.changelog.unwrap_or_default();
         validate_changelog(&changelog)?;
         revision::new_version(&user, plugin_id, &form.version, &changelog).await?;

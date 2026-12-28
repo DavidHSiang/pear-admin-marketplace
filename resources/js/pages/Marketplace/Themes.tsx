@@ -3,8 +3,10 @@ import { StoreFrame } from '@/components/marketplace/StoreFrame';
 import { Icon } from '@/components/marketplace/Icons';
 import { price } from '@/marketplace/access';
 import { formatSize, type Package } from '@/marketplace/catalog';
+import { themeTargets, type ThemeTarget } from '@/types/revision';
 
 type Theme = {
+    target: ThemeTarget;
     id: string;
     name: string;
     author: string;
@@ -37,7 +39,10 @@ function ThemeCard({ theme }: { theme: Theme }) {
                 <img alt={theme.name + ' 完整预览'} src={img} loading="lazy" />
             </dialog>
             <div className="theme-info">
-                <h2>{theme.name}</h2>
+                <div className="theme-title">
+                    <h2>{theme.name}</h2>
+                    <span>{themeTargets[theme.target]}</span>
+                </div>
                 <p>
                     {theme.author && theme.author + ' · '}
                     {theme.id} · v{theme.version}
@@ -76,9 +81,11 @@ function ThemeCard({ theme }: { theme: Theme }) {
 
 export default function Themes({ themes, standalone }: { themes: Theme[]; standalone: boolean }) {
     const [query, setQuery] = useState('');
+    const [target, setTarget] = useState('');
     const [access, setAccess] = useState('');
     const results = themes.filter(
         (theme) =>
+            (!target || theme.target === target) &&
             (!access || (access === 'free') === 'file' in theme) &&
             [theme.id, theme.name, theme.author, theme.description].some((value) =>
                 value.toLowerCase().includes(query.trim().toLowerCase()),
@@ -92,7 +99,7 @@ export default function Themes({ themes, standalone }: { themes: Theme[]; standa
                         <h1>主题市场</h1>
                         <a href={standalone ? '/marketplace/index.html' : '/store'}>返回插件市场</a>
                     </div>
-                    <div className="store-controls">
+                    <div className="store-controls theme-controls">
                         <label>
                             <Icon name="search" />
                             <input
@@ -104,11 +111,23 @@ export default function Themes({ themes, standalone }: { themes: Theme[]; standa
                             />
                         </label>
                         <select
+                            aria-label="适用范围"
+                            value={target}
+                            onChange={(event) => setTarget(event.target.value)}
+                        >
+                            <option value="">全部范围</option>
+                            {Object.entries(themeTargets).map(([key, name]) => (
+                                <option key={key} value={key}>
+                                    {name}
+                                </option>
+                            ))}
+                        </select>
+                        <select
                             aria-label="主题价格"
                             value={access}
                             onChange={(event) => setAccess(event.target.value)}
                         >
-                            <option value="">全部主题</option>
+                            <option value="">全部价格</option>
                             <option value="free">免费</option>
                             <option value="paid">官方付费</option>
                         </select>
@@ -127,7 +146,7 @@ export default function Themes({ themes, standalone }: { themes: Theme[]; standa
                         ))}
                     </div>
                 ) : (
-                    <p>{themes.length ? '没有匹配的主题，请尝试其他关键词或价格。' : '暂无已上架的主题。'}</p>
+                    <p>{themes.length ? '没有匹配的主题，请调整筛选条件。' : '暂无已上架的主题。'}</p>
                 )}
             </div>
         </StoreFrame>

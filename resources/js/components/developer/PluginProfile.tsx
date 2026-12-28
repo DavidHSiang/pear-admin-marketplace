@@ -307,7 +307,7 @@ export function PluginProfile({ plugin, edit }: { plugin: Plugin; edit?: () => v
                 plugin.has_release && <ListingControl plugin={plugin} />}
             <p className="long-copy">{plugin.description}</p>
             {plugin.kind === 'theme' ? (
-                <p className="hint">后台主题 · Theme API 1</p>
+                <p className="hint">主题 · Theme API 1</p>
             ) : (
                 <dl className="plugin-facts">
                     <div>

@@ -21,6 +21,7 @@ pub fn distribution(route: &mut Router) {
             route.get("/marketplace/plugins/{id}", store::standalone);
         });
     route.get("/marketplace/themes.json", distribution::themes);
+    route.get("/marketplace/themes-v2.json", distribution::themes_v2);
     route.get("/marketplace/themes/{name}", distribution::theme);
     route.get("/marketplace/catalog.json", distribution::index);
     route.get("/marketplace/packages/{driver}/{name}", distribution::show);

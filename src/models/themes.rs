@@ -6,6 +6,8 @@ use laravel::{
 };
 use serde::Serialize;
 
+pub(crate) const TARGETS: [&str; 3] = ["admin", "frontend", "both"];
+
 pub(crate) fn path(key: &str, sha: &str) -> String {
     format!("themes/{key}-{sha}.zip")
 }
@@ -74,6 +76,8 @@ pub(crate) struct Theme {
     author: String,
     version: String,
     api: i32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target: Option<String>,
     preview: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     file: Option<String>,
@@ -93,10 +97,23 @@ pub(crate) async fn catalog(include_paid: bool) -> laravel::Result<Vec<Theme>> {
     .await
 }
 
-// Publication and relisting both hold the snapshot lock. Keep every listing usable by API 1 consumers.
+pub(crate) async fn directory(legacy: bool) -> laravel::Result<String> {
+    let mut themes = catalog(false).await?;
+    if legacy {
+        // Older clients reject unknown fields and cannot install packages with frontend declarations.
+        themes.retain(|theme| theme.target.as_deref() == Some("admin"));
+        for theme in &mut themes {
+            theme.target = None;
+        }
+    }
+    let format = if legacy { 1 } else { 2 };
+    Ok(serde_json::json!({"format":format,"themes":themes}).to_string())
+}
+
+// The legacy catalog is a strict subset, so bounding the complete directory covers both.
 pub(crate) async fn ensure_capacity(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     let themes = entries(tx, false).await?;
-    if themes.len() > 256 || serde_json::to_vec(&serde_json::json!({"format":1,"themes":themes}))?.len() > 1024 * 1024 {
+    if themes.len() > 256 || serde_json::to_vec(&serde_json::json!({"format":2,"themes":themes}))?.len() > 1024 * 1024 {
         invalid!(preview=>"公开主题目录已达到 256 款或 1 MiB 上限。");
     }
     Ok(())
@@ -105,12 +122,13 @@ pub(crate) async fn ensure_capacity(tx: &mut Transaction<'_>) -> laravel::Result
 async fn entries(tx: &mut Transaction<'_>, include_paid: bool) -> laravel::Result<Vec<Theme>> {
     db::query!(
         tx,
-        "SELECT id,name,description,author,version,1 AS api,stem || '.png' AS preview,
+        "SELECT t.id,name,description,author,version,1 AS api,r.target,stem || '.png' AS preview,
             CASE WHEN access='free' THEN stem || '.zip' END AS file,
             CASE WHEN access='free' THEN sha256 END AS sha256,
             CASE WHEN access='free' THEN size END AS size,
             CASE WHEN access='paid' THEN price_cents END AS price_cents
-            FROM published_themes WHERE access='free' OR {include_paid} ORDER BY revision_id DESC"
+            FROM published_themes t JOIN plugin_revisions r ON r.id=t.revision_id
+            WHERE r.target IS NOT NULL AND (access='free' OR {include_paid}) ORDER BY t.revision_id DESC"
     )
     .select_as()
     .await

@@ -1,5 +1,5 @@
 import { categories, formatSize } from '@/marketplace/catalog';
-import { variants as drivers, states, type Revision, type Variant } from '@/types/revision';
+import { variants as drivers, states, themeTargets, type Revision, type Variant } from '@/types/revision';
 
 import { Icon } from '@/components/marketplace/Icons';
 import { ValidationReport } from './ValidationReport';
@@ -52,7 +52,7 @@ export function RevisionMeta({ revision }: { revision: Revision }) {
             <>
                 {revision.validation_report?.ok && <ThemePreview id={revision.id} name={metadata.name} />}
                 <details className="revision-meta">
-                    <summary>本次修订的主题资料</summary>
+                    <summary>{revision.target ? themeTargets[revision.target] : '主题'} · 修订资料</summary>
                     <p>
                         {metadata.name} · {metadata.id} · Theme API 1
                     </p>

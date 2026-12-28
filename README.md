@@ -34,10 +34,10 @@ npm run dev
 
 ### 主题插件
 
-[浏览本机主题市场](http://127.0.0.1:8000/marketplace/themes)或从「开发者中心 → 新建插件」选择「主题」。接入官网时入口为 `/store/themes`。主题只需一个通用 ZIP，由后台「主题管理」预览和启用。
+[浏览本机主题市场](http://127.0.0.1:8000/marketplace/themes)或从「开发者中心 → 新建插件」选择「主题」。接入官网时入口为 `/store/themes`。可按前台、后台、全站筛选。每款主题只需一个通用 ZIP，由后台「主题管理」预览和启用。
 
 ```bash
-pear-admin-laravel plugin init seaside --kind theme
+pear-admin-laravel plugin init seaside --kind theme --target both
 cd seaside
 pear-admin-laravel plugin dev --watch
 ```

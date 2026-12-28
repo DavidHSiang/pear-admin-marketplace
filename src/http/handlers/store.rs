@@ -24,7 +24,7 @@ pub async fn themes(request: Request) -> laravel::Result<Page> {
     let themes = crate::models::themes::catalog(true).await?;
     head::merge(metadata(
         "主题市场",
-        "预览和下载 Pear Admin Laravel 后台主题。",
+        "预览和下载 Pear Admin Laravel 前台、后台及全站主题。",
         request.path(),
     ));
     Ok(inertia::render("Marketplace/Themes", props! {themes,standalone}))

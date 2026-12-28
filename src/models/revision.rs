@@ -39,6 +39,8 @@ pub struct PluginRevision {
     pub parent_revision_id: Option<u64>,
     pub author_id: u64,
     pub metadata: db::Json<Metadata>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
     pub changelog: String,
     pub state: String,
     pub variant_set_sha256: String,

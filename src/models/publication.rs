@@ -128,7 +128,7 @@ fn preview_digest(item: &Item, catalog: &[u8]) -> String {
 fn intact(submission: &RevisionHistory) -> bool {
     let revision = &submission.revision;
     let compatible = if revision.metadata.is_theme() {
-        submission.variants.len() == 1 && submission.variants[0].driver == "universal"
+        revision.target.is_some() && submission.variants.len() == 1 && submission.variants[0].driver == "universal"
     } else {
         submission
             .variants
@@ -230,6 +230,7 @@ async fn prepare(
         || revision.version_id != item.version_id
         || revision.metadata.id != item.plugin_key
         || revision.metadata.is_theme() != (item.kind == "theme")
+        || revision.target != item.target
         || !intact(submission)
     {
         return Err("插件资料、变体集合或校验报告已变更，请重新送审。".into());
@@ -250,7 +251,7 @@ async fn prepare(
     let uploads = jobs::files(&submission.variants).map_err(|_| "请核对送审附件。")?;
     let theme = revision.metadata.is_theme();
     let bytes = if theme {
-        serde_json::to_vec(&(id, &expected, digest)).map_err(|_| "无法编码主题候选版本")?
+        serde_json::to_vec(&(id, &expected, digest, &revision.target)).map_err(|_| "无法编码主题候选版本")?
     } else {
         jobs::candidate(&base.catalog, expected.clone(), &uploads)?
     };
@@ -271,9 +272,10 @@ async fn prepare(
             return Err("主题已撤回或无法核对预览图。".into());
         }
         let permit = PREFLIGHTS.acquire().await.map_err(|_| "暂时无法校验，请重试。")?;
+        let target = revision.target.clone();
         task::spawn_blocking(move || {
             let _permit = permit;
-            inspect_uploads(&expected, &uploads, stage)
+            inspect_uploads(&expected, &uploads, stage, target.as_deref())
         })
         .await
         .map_err(|_| "校验中断，请重试。")??;
@@ -296,7 +298,7 @@ async fn prepare(
     let permit = PREFLIGHTS.acquire().await.map_err(|_| "暂时无法校验，请重试。")?;
     task::spawn_blocking(move || {
         let _permit = permit;
-        inspect_uploads(&expected, &uploads, stage)?;
+        inspect_uploads(&expected, &uploads, stage, None)?;
         for download in parsed
             .plugins
             .iter()
@@ -318,11 +320,19 @@ async fn prepare(
     })
 }
 
-fn inspect_uploads(expected: &release::Plugin, uploads: &[jobs::Upload], stage: bool) -> Result<(), String> {
+fn inspect_uploads(
+    expected: &release::Plugin,
+    uploads: &[jobs::Upload],
+    stage: bool,
+    target: Option<&str>,
+) -> Result<(), String> {
     for upload in uploads {
         let Ok(Ok(checked)) = jobs::inspect_upload(expected, upload) else {
             return Err(format!("{} 安装包无法读取或校验失败。", upload.driver));
         };
+        if checked.theme_target() != target {
+            return Err("主题的适用范围与校验结果不符。".into());
+        }
         if stage {
             snapshot::store_blob(&upload.sha256, &checked.bytes).map_err(|_| "未通过私有包回读校验。".to_owned())?;
         }
@@ -400,9 +410,10 @@ pub(crate) async fn save_private(
     };
     // Read and verify all bytes before taking any row locks.
     let permit = PREFLIGHTS.acquire().await?;
+    let target = ready.revision.target.clone();
     let result = task::spawn_blocking(move || {
         let _permit = permit;
-        inspect_uploads(&expected, &uploads, true)
+        inspect_uploads(&expected, &uploads, true, target.as_deref())
     })
     .await?;
     if let Err(reason) = result {
@@ -427,6 +438,7 @@ pub(crate) async fn save_private(
         .select_as::<RevisionVariant>()
         .await?;
         if head.state != "ready"
+            || head.target != ready.revision.target
             || head.metadata.0 != ready.revision.metadata.0
             || head.variant_set_sha256 != ready.revision.variant_set_sha256
             || !intact(&RevisionHistory {
@@ -497,6 +509,7 @@ pub(crate) async fn publish(user: &User, id: u64, confirmed: Confirmation) -> la
             || locked.access != item.access
             || locked.price_cents != item.price_cents
             || locked.restricted_revision_id != item.restricted_revision_id
+            || locked.submission.target != submission.revision.target
             || locked.submission.metadata.0 != submission.revision.metadata.0
             || locked.submission.variant_set_sha256 != confirmed.variant_set_sha256
         {
@@ -524,6 +537,7 @@ pub(crate) async fn publish(user: &User, id: u64, confirmed: Confirmation) -> la
         });
         let (action, snapshot_id, generation) = match (locked.access.as_str(), locked.price_cents) {
             ("free", 0) | ("paid", 1..=99_999_999) if item.kind == "theme" => {
+                details["target"] = serde_json::json!(submission.revision.target);
                 if !themes::publish(tx, &item, locked.version.plugin_id, &submission.variants[0]).await? {
                     invalid!(preview=>"主题或预览图已变化，请重新预览。");
                 }

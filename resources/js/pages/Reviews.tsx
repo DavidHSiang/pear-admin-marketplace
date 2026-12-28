@@ -7,11 +7,19 @@ import { ValidationReport } from '@/components/developer/ValidationReport';
 import { Icon, PluginIcon } from '@/components/marketplace/Icons';
 import { categories, formatSize, type Plugin, type Package } from '@/marketplace/catalog';
 import { accessLabel, type PluginAccess } from '@/marketplace/access';
-import { variants as drivers, type VariantKey as Driver, type Revision } from '@/types/revision';
+import {
+    variants as drivers,
+    themeTargets,
+    type ThemeTarget,
+    type VariantKey as Driver,
+    type Revision,
+} from '@/types/revision';
 import '../../css/reviews.css';
 
 type ReviewItem = PluginAccess & {
     kind: 'theme' | 'plugin';
+    target?: ThemeTarget;
+    previous_target?: ThemeTarget;
     id: number;
     revision_no: number;
     version_id: number;
@@ -63,7 +71,11 @@ function Queue({ items }: { items: ReviewItem[] }) {
                                 <small>修订 {item.revision_no}</small>
                             </span>
                             <span>{item.author}</span>
-                            <span>{item.drivers.map((driver) => drivers[driver]).join('、')}</span>
+                            <span>
+                                {item.target
+                                    ? themeTargets[item.target]
+                                    : item.drivers.map((driver) => drivers[driver]).join('、')}
+                            </span>
                             <Submitted at={item.submitted_at} />
                             <Icon name="right" />
                         </Link>
@@ -87,7 +99,13 @@ function Changes({ item }: { item: ReviewDetail }) {
         ['版本号', live?.version, item.version],
         ['名称', live?.name, draft.name],
         ...(item.kind === 'theme'
-            ? []
+            ? [
+                  [
+                      '适用范围',
+                      item.previous_target && themeTargets[item.previous_target],
+                      item.target && themeTargets[item.target],
+                  ],
+              ]
             : [
                   ['分类', live && categories[live.category], categories[draft.category]],
                   ['默认启用', live && enabled(live.default_enabled), enabled(draft.default_enabled)],
@@ -140,7 +158,7 @@ function Packages({ item }: { item: ReviewDetail }) {
     const { current, revision } = item;
     return (
         <section className="dev-panel review-packages">
-            <h2>{item.kind === 'theme' ? '主题安装包' : '数据库安装包'}</h2>
+            <h2>{item.target ? themeTargets[item.target] + '安装包' : '数据库安装包'}</h2>
             {item.kind === 'theme' && <ThemePreview id={item.id} name={item.name} />}
             <Digest value={revision.variant_set_sha256} label="整组 SHA-256" />
             {(Object.keys(drivers) as Driver[]).map((driver) => {

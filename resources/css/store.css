@@ -671,6 +671,16 @@
 }
 
 .store {
+    .theme-controls {
+        grid-template-columns: minmax(0, 1fr) repeat(2, 144px);
+        @media (width <= 700px) {
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            label {
+                grid-column: 1 / -1;
+            }
+        }
+    }
+    .theme-title,
     .theme-tally,
     .theme-actions,
     .theme-card dialog div {
@@ -706,6 +716,10 @@
         }
         .theme-image:focus-visible {
             outline-offset: -4px;
+        }
+        .theme-title span {
+            color: var(--green);
+            font-weight: 600;
         }
         .theme-info {
             display: flex;

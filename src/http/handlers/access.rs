@@ -14,7 +14,10 @@ pub async fn library(Authenticated(user): Authenticated<User>) -> laravel::Resul
     let plugins = access::library(&user).await?;
     laravel::abort_unless(user.can_publish_private() || !plugins.is_empty(), 404)?;
     let user = account(&user).await?;
-    Ok(inertia::render("Developer/Library", props! {user,plugins,theme_api=>1}))
+    Ok(inertia::render(
+        "Developer/Library",
+        props! {user,plugins,theme_api=>1, theme_targets => crate::models::themes::TARGETS},
+    ))
 }
 
 #[laravel::input]

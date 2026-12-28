@@ -43,13 +43,18 @@ async fn reviewer() -> laravel::Result<User> {
 struct Author {
     user: User,
     plugin: Plugin,
+    target: Option<&'static str>,
 }
 
 impl Author {
     async fn new() -> laravel::Result<Self> {
         let user = User::factory().create().await?;
         let plugin = Plugin::factory().for_(Plugin::owner, &user).create().await?;
-        Ok(Self { user, plugin })
+        Ok(Self {
+            user,
+            plugin,
+            target: None,
+        })
     }
 
     async fn restricted(app: &Application, access: &str, price_cents: i64) -> laravel::Result<Self> {
@@ -71,7 +76,11 @@ impl Author {
             .filter(Plugin::owner_id.eq(user.id) & Plugin::plugin_key.eq(&key))
             .first_or_fail()
             .await?;
-        Ok(Self { user, plugin })
+        Ok(Self {
+            user,
+            plugin,
+            target: None,
+        })
     }
 
     fn workspace(&self) -> String {
@@ -79,8 +88,8 @@ impl Author {
     }
 
     fn source(&self, version: &str) -> Vec<u8> {
-        if self.plugin.kind == "theme" {
-            return themes::bundle(&self.plugin.plugin_key, version, None);
+        if let Some(target) = self.target {
+            return themes::scoped_bundle(&self.plugin.plugin_key, version, target, None);
         }
         let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
         let key = &self.plugin.plugin_key;
@@ -94,6 +103,16 @@ impl Author {
     }
 
     async fn ready(&self, app: &Application, version: &str, drivers: &[&str]) -> laravel::Result<PluginRevision> {
+        self.ready_with(app, version, drivers, |_| self.source(version)).await
+    }
+
+    async fn ready_with(
+        &self,
+        app: &Application,
+        version: &str,
+        drivers: &[&str],
+        bundle: impl Fn(&str) -> Vec<u8>,
+    ) -> laravel::Result<PluginRevision> {
         let _queue = queue::fake();
         let workspace = self.workspace();
         let versions = format!("{workspace}/versions");
@@ -113,7 +132,7 @@ impl Author {
         for (index, driver) in drivers.iter().enumerate() {
             app.post(&path)
                 .acting_as(&self.user)
-                .attach("package", Attachment::from_data(self.source(version), "plugin.zip"))
+                .attach("package", Attachment::from_data(bundle(driver), "plugin.zip"))
                 .form([
                     ("revision_id", v.head_revision_id.unwrap().to_string().as_str()),
                     ("driver", *driver),
@@ -1141,5 +1160,7 @@ async fn private_revisions_are_hidden_and_preserved_when_an_official_loses_acces
     Ok(())
 }
 
+#[path = "review/gallery.rs"]
+mod gallery;
 #[path = "review/themes.rs"]
 mod themes;

@@ -173,7 +173,7 @@ export function RevisionEditor({ head, path, busy, setBusy, personal }: Props) {
                             <h3>{theme ? '主题安装包' : '数据库安装包'}</h3>
                             <p className="hint">
                                 {theme
-                                    ? 'Theme API 1 · ZIP 最大 8 MiB'
+                                    ? '适用范围由主题包声明 · ZIP 最大 8 MiB'
                                     : '每次选择一个 ZIP，最大 64 MiB。上传后生成新修订并校验源码包。'}
                             </p>
                         </div>

@@ -157,7 +157,8 @@ pub fn validate_catalog(bytes: &[u8]) -> Result<Catalog, String> {
     let mut files = BTreeSet::new();
     for plugin in &catalog.plugins {
         validate_metadata(plugin)?;
-        if module_name(&plugin.id) == "marketplace" || !ids.insert(&plugin.id) {
+        let module = module_name(&plugin.id);
+        if module == "marketplace" || (module == "photo" && plugin.id != "photo") || !ids.insert(&plugin.id) {
             return Err(format!("插件 ID 重复或保留 {}", plugin.id));
         }
         if plugin.downloads.is_empty() {
@@ -546,7 +547,12 @@ pub const BUILTINS: [&str; 10] = [
 type Library<'a> = BTreeMap<&'a str, Option<&'a Plugin>>;
 
 fn merged_library(plugins: &[Plugin]) -> Library<'_> {
-    let mut merged: Library<'_> = BUILTINS.into_iter().map(|id| (id, None)).collect();
+    // New hosts cannot satisfy an absent gallery from the old v2.2.0 builtin.
+    let mut merged: Library<'_> = BUILTINS
+        .into_iter()
+        .filter(|id| *id != "photo")
+        .map(|id| (id, None))
+        .collect();
     for p in plugins {
         merged.insert(&p.id, Some(p));
     }

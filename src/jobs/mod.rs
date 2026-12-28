@@ -35,8 +35,15 @@ pub(crate) struct Inspected {
     preview: Option<ThemePreview>,
 }
 
+impl Inspected {
+    pub(crate) fn theme_target(&self) -> Option<&str> {
+        self.preview.as_ref().map(|preview| preview.target.as_str())
+    }
+}
+
 #[derive(Debug)]
 struct ThemePreview {
+    target: String,
     sha256: String,
     author: String,
     png: Vec<u8>,
@@ -74,6 +81,7 @@ pub(crate) fn inspect_upload(expected: &Plugin, upload: &Upload) -> std::io::Res
             bytes,
             preview: Some(ThemePreview {
                 sha256: upload.sha256.clone(),
+                target: theme.target,
                 author: theme.author,
                 png: theme.preview,
             }),
@@ -287,11 +295,12 @@ async fn finish(
     let hash = &job.variant_set_sha256;
     let generation = job.dispatch_generation;
     let payload = report.to_string();
+    let target = preview.as_ref().filter(|_| state == "ready").map(|p| p.target.clone());
     db::transaction(async |tx| {
         if lock_head(tx, id).await? {
             let changed = db::query!(
                 tx,
-                "UPDATE plugin_revisions SET state={state}, validation_snapshot_id={snapshot_id},
+                "UPDATE plugin_revisions SET state={state}, target={target}, validation_snapshot_id={snapshot_id},
                 validation_report=CAST({payload} AS JSONB), next_dispatch_at=NULL
              WHERE id={id} AND state='pending' AND dispatch_generation={generation} AND variant_set_sha256={hash}"
             )
@@ -299,7 +308,9 @@ async fn finish(
             .await?;
             if changed == 1
                 && state == "ready"
-                && let Some(ThemePreview { sha256, author, png }) = preview
+                && let Some(ThemePreview {
+                    sha256, author, png, ..
+                }) = preview
             {
                 db::query!(
                     tx,

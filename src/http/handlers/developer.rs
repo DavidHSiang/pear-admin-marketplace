@@ -42,10 +42,12 @@ struct PluginSummary {
 
 async fn workspace(user: User, plugin: Option<Plugin>) -> laravel::Result<Page> {
     let owner = user.id;
+    let official = user.is_official();
     let can_publish_private = user.can_publish_private();
     let plugins = db::query!(
         "SELECT id,plugin_key,name,category,kind,access,price_cents FROM plugins
-        WHERE owner_id={owner} AND (access<>'private' OR {can_publish_private}) ORDER BY id DESC"
+        WHERE owner_id={owner} AND (access<>'private' OR {can_publish_private})
+            AND (plugin_key<>'photo' OR {official}) ORDER BY id DESC"
     )
     .select_as::<PluginSummary>()
     .await?;
@@ -62,7 +64,7 @@ async fn workspace(user: User, plugin: Option<Plugin>) -> laravel::Result<Page> 
     let user = super::access::account(&user).await?;
     Ok(inertia::render(
         "Developer/Workspace",
-        props! {user, plugins, plugin, versions, can_publish_private, can_publish_paid, access_version => 1, theme_api => 1},
+        props! {user, plugins, plugin, versions, can_publish_private, can_publish_paid, access_version => 1, theme_api => 1, theme_targets => crate::models::themes::TARGETS},
     ))
 }
 
@@ -95,12 +97,14 @@ pub async fn store(Authenticated(user): Authenticated<User>, Valid(form): Valid<
         invalid!(plugin_key => "插件 ID 须以英文字母开头，限 64 位英文字母、数字、短横线和下划线。");
     }
     let module = release::module_name(key);
-    if module == "marketplace" || release::BUILTINS.iter().any(|id| release::module_name(id) == module) {
+    let kind = form.kind.as_deref().unwrap_or("plugin");
+    let access = form.access.as_deref().unwrap_or("free");
+    let reserved = module == "marketplace" || release::BUILTINS.iter().any(|id| release::module_name(id) == module);
+    let gallery = key == "photo" && kind == "plugin" && access == "free" && user.is_official();
+    if reserved && !gallery {
         invalid!(plugin_key => "此 ID 为官方插件保留，请更换。");
     }
-    let kind = form.kind.as_deref().unwrap_or("plugin");
     form.validate_metadata(key, kind)?;
-    let access = form.access.as_deref().unwrap_or("free");
     let price_cents = form.price_cents.unwrap_or(0);
     laravel::abort_unless(access != "private" || user.can_publish_private(), 403)?;
     laravel::abort_unless(access != "paid" || user.can_publish_paid().await?, 403)?;
@@ -130,6 +134,9 @@ pub async fn store(Authenticated(user): Authenticated<User>, Valid(form): Valid<
     })
     .await
     {
+        Err(error) if gallery && db::is_check_violation(&error) => {
+            invalid!(plugin_key => "仅已验证的官方账号可发布图库。")
+        }
         Ok(plugin) => plugin,
         Err(error) if db::is_unique_violation(&error) => invalid!(plugin_key => "此 ID 或对应的模块名已被使用。"),
         Err(error) => return Err(error),
