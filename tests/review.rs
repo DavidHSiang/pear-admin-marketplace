@@ -40,6 +40,14 @@ async fn reviewer() -> laravel::Result<User> {
     User::find_or_fail(id).await
 }
 
+async fn official() -> laravel::Result<User> {
+    let id = User::factory().create().await?.id;
+    db::query!("UPDATE users SET role='official' WHERE id={id}")
+        .update()
+        .await?;
+    User::find_or_fail(id).await
+}
+
 struct Author {
     user: User,
     plugin: Plugin,
@@ -58,11 +66,7 @@ impl Author {
     }
 
     async fn restricted(app: &Application, access: &str, price_cents: i64) -> laravel::Result<Self> {
-        let id = User::factory().create().await?.id;
-        db::query!("UPDATE users SET role='official' WHERE id={id}")
-            .update()
-            .await?;
-        let user = User::find_or_fail(id).await?;
+        let user = official().await?;
         let key = format!("orchard-{access}");
         app.post("/developer/plugins")
             .acting_as(&user)
@@ -98,7 +102,21 @@ impl Author {
         zip.write_all(b"compile_error!(\"untrusted\");").unwrap();
         zip.start_file(format!("{key}/plugin.toml"), SimpleFileOptions::default())
             .unwrap();
-        write!(zip,"[plugin]\nid='{key}'\nname={:?}\ncategory='example'\nversion='{version}'\nstandalone=true\ndefault_enabled=false\n",self.plugin.name).unwrap();
+        writeln!(
+            zip,
+            "[plugin]\nid='{key}'\nname={:?}\ncategory='{}'\nversion='{version}'\nstandalone=true\ndefault_enabled=false",
+            self.plugin.name, self.plugin.category
+        )
+        .unwrap();
+        if !self.plugin.required.is_empty() || !self.plugin.optional.is_empty() {
+            writeln!(
+                zip,
+                "[dependencies]\nrequired={}\noptional={}",
+                json!(self.plugin.required),
+                json!(self.plugin.optional)
+            )
+            .unwrap();
+        }
         zip.finish().unwrap().into_inner()
     }
 
@@ -1162,5 +1180,7 @@ async fn private_revisions_are_hidden_and_preserved_when_an_official_loses_acces
 
 #[path = "review/gallery.rs"]
 mod gallery;
+#[path = "review/private_dependencies.rs"]
+mod private_dependencies;
 #[path = "review/themes.rs"]
 mod themes;

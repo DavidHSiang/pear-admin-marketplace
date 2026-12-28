@@ -99,7 +99,24 @@ pub(crate) fn inspect_upload(expected: &Plugin, upload: &Upload) -> std::io::Res
     }
 }
 
-pub(crate) fn candidate(catalog: &str, mut plugin: Plugin, uploads: &[Upload]) -> Result<Vec<u8>, String> {
+pub(crate) fn candidate(catalog: &str, plugin: Plugin, uploads: &[Upload]) -> Result<Vec<u8>, String> {
+    let bytes = candidate_bytes(catalog, plugin, uploads)?;
+    release::validate_catalog(&bytes)?;
+    Ok(bytes)
+}
+
+fn add_download(plugin: &mut Plugin, driver: &str, size: i64, sha256: &str) {
+    plugin.downloads.insert(
+        driver.to_owned(),
+        Download {
+            file: format!("packages/{driver}/{}-{sha256}.zip", plugin.id),
+            size: size as usize,
+            sha256: sha256.to_owned(),
+        },
+    );
+}
+
+pub(crate) fn candidate_bytes(catalog: &str, mut plugin: Plugin, uploads: &[Upload]) -> Result<Vec<u8>, String> {
     plugin.downloads.clear();
     let Catalog {
         format,
@@ -107,32 +124,46 @@ pub(crate) fn candidate(catalog: &str, mut plugin: Plugin, uploads: &[Upload]) -
         connector,
     } = release::validate_catalog(catalog.as_bytes())?;
     for variant in uploads {
-        let driver = &variant.driver;
-        let sha = &variant.sha256;
-        let id = &plugin.id;
-        let file = format!("packages/{driver}/{id}-{sha}.zip");
-        plugin.downloads.insert(
-            driver.clone(),
-            Download {
-                file,
-                size: variant.size as usize,
-                sha256: sha.clone(),
-            },
-        );
+        add_download(&mut plugin, &variant.driver, variant.size, &variant.sha256);
     }
     if let Some(old) = plugins.iter_mut().find(|p| p.id == plugin.id) {
         *old = plugin;
     } else {
         plugins.push(plugin);
     }
-    let bytes = serde_json::to_vec(&Catalog {
+    serde_json::to_vec(&Catalog {
         format,
         plugins,
         connector,
     })
-    .map_err(|_| "无法编码候选目录")?;
-    release::validate_catalog(&bytes)?;
-    Ok(bytes)
+    .map_err(|_| "无法编码候选目录".into())
+}
+
+pub(crate) async fn private_dependencies(
+    tx: &mut db::Transaction<'_>,
+    owner: u64,
+    replacing: &str,
+) -> laravel::Result<Vec<Plugin>> {
+    // The view selects the owner's active, published revision, never an edited draft.
+    let rows = db::query!(
+        tx,
+        "SELECT r.metadata,p.version,f.driver,f.size,f.sha256
+         FROM restricted_plugins p JOIN plugins x ON x.plugin_key=p.plugin_key
+         JOIN plugin_revisions r ON r.id=p.revision_id
+         JOIN revision_variants f ON f.revision_id=p.revision_id
+         JOIN users u ON u.id=p.owner_id
+         WHERE p.access='private' AND x.kind='plugin' AND p.owner_id={owner} AND p.plugin_key<>{replacing}
+         AND u.role='official' AND u.email_verified_at IS NOT NULL
+         AND NOT EXISTS (SELECT FROM disabled_hashes h WHERE h.sha256=lower(f.sha256))"
+    )
+    .select_as::<(db::Json<Metadata>, String, String, i64, String)>()
+    .await?;
+    let mut plugins = std::collections::BTreeMap::new();
+    for (meta, version, driver, size, sha) in rows {
+        let plugin = plugins.entry(meta.id.clone()).or_insert_with(|| frozen(&meta, version));
+        add_download(plugin, &driver, size, &sha);
+    }
+    Ok(plugins.into_values().collect())
 }
 
 fn validate(
@@ -141,6 +172,7 @@ fn validate(
     uploads: Vec<Upload>,
     digest_matches: bool,
     theme: bool,
+    private: &[Plugin],
 ) -> std::io::Result<(Value, Option<ThemePreview>)> {
     let mut preview = None;
     let mut issues = Vec::new();
@@ -168,7 +200,9 @@ fn validate(
         if uploads.len() != 1 {
             issues.push(issue("driver", "主题必须有且仅有一个通用包"));
         }
-    } else if let Err(reason) = candidate(catalog, plugin, &uploads) {
+    } else if let Err(reason) = candidate_bytes(catalog, plugin, &uploads)
+        .and_then(|bytes| release::validate_catalog_with_private(&bytes, private))
+    {
         issues.push(issue("catalog", &reason));
     }
     Ok((
@@ -241,10 +275,14 @@ impl ValidateRevision {
             return Ok(());
         }
         let version_id = rev.version_id;
-        let version = db::query!("SELECT version FROM plugin_versions WHERE id={version_id}")
-            .scalar::<String>()
-            .await?
-            .ok_or_else(|| Error::msg("版本不存在"))?;
+        let owner = rev.author_id;
+        let (version, is_private) = db::query!(
+            "SELECT v.version, p.owner_id={owner} AND p.access='private' AND p.kind='plugin'
+             FROM plugin_versions v JOIN plugins p ON p.id=v.plugin_id WHERE v.id={version_id}"
+        )
+        .select_one_as::<(String, bool)>()
+        .await?
+        .ok_or_else(|| Error::msg("版本不存在"))?;
         let variants = revision::variants(id).await?;
         let digest_matches = revision::variant_set_sha256(&variants) == self.variant_set_sha256;
         let uploads = files(&variants)?;
@@ -252,12 +290,17 @@ impl ValidateRevision {
             .await?
             .ok_or_else(|| Error::msg("市场尚未激活目录"))?;
         let plugin = frozen(&rev.metadata, version);
+        let private = if is_private {
+            db::transaction(async |tx| private_dependencies(tx, owner, &plugin.id).await).await?
+        } else {
+            Vec::new()
+        };
         let snapshot_id = current.id;
         let permit = VALIDATIONS.acquire().await?;
         let theme = rev.metadata.is_theme();
         let (report, preview) = tokio::task::spawn_blocking(move || {
             let _lease = permit;
-            validate(&current.catalog, plugin, uploads, digest_matches, theme)
+            validate(&current.catalog, plugin, uploads, digest_matches, theme, &private)
         })
         .await??;
         let state = if report["ok"] == true { "ready" } else { "invalid" };

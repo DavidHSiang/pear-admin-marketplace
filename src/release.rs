@@ -146,6 +146,11 @@ fn official_layout(catalog: &Catalog) -> Result<&Connector, String> {
 }
 
 pub fn validate_catalog(bytes: &[u8]) -> Result<Catalog, String> {
+    validate_catalog_with_private(bytes, &[])
+}
+
+// Private dependencies participate in graph checks only, never in the returned catalog.
+pub(crate) fn validate_catalog_with_private(bytes: &[u8], private: &[Plugin]) -> Result<Catalog, String> {
     if bytes.len() > MIB {
         return Err("catalog.json 超过 1 MiB".into());
     }
@@ -181,7 +186,7 @@ pub fn validate_catalog(bytes: &[u8]) -> Result<Catalog, String> {
         }
         validate_download(&connector.download, "packages/")?;
     }
-    validate_graph(&catalog.plugins)?;
+    validate_graph(&catalog.plugins, private)?;
     Ok(catalog)
 }
 
@@ -571,8 +576,13 @@ fn dependencies<'a>(id: &str, plugin: Option<&'a Plugin>) -> (Vec<&'a str>, Vec<
     }
 }
 
-fn validate_graph(plugins: &[Plugin]) -> Result<(), String> {
-    let merged = merged_library(plugins);
+fn validate_graph(plugins: &[Plugin], private: &[Plugin]) -> Result<(), String> {
+    let mut merged = merged_library(plugins);
+    for plugin in private {
+        if merged.insert(&plugin.id, Some(plugin)).is_some() {
+            return Err("私有插件与已有插件 ID 冲突".into());
+        }
+    }
     let mut modules = BTreeMap::new();
     let mut pending = BTreeMap::new();
     for (&id, &plugin) in &merged {

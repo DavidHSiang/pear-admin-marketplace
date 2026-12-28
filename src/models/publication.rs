@@ -398,15 +398,13 @@ pub(crate) async fn save_private(
     };
     let expected = jobs::frozen(&ready.revision.metadata, version.version.clone());
     let uploads = jobs::files(&ready.variants)?;
-    let parsed = if ready.revision.metadata.is_theme() {
+    let candidate = if ready.revision.metadata.is_theme() {
         None
     } else {
-        let Ok(parsed) = jobs::candidate(&base.catalog, expected.clone(), &uploads)
-            .and_then(|bytes| release::validate_catalog(&bytes))
-        else {
+        let Ok(bytes) = jobs::candidate_bytes(&base.catalog, expected.clone(), &uploads) else {
             invalid!(revision_id => "当前目录与插件不兼容，请核对依赖。");
         };
-        Some(parsed)
+        Some(bytes)
     };
     // Read and verify all bytes before taking any row locks.
     let permit = PREFLIGHTS.acquire().await?;
@@ -422,7 +420,14 @@ pub(crate) async fn save_private(
 
     db::transaction(async |tx| {
         let key = &plugin.plugin_key;
-        let eligible=if let Some(parsed)=parsed {
+        let eligible = if let Some(bytes) = candidate {
+            // Serialize saves by owner before reading dependencies so concurrent updates cannot create a cycle.
+            let owner = user.id;
+            db::query!(tx, "SELECT true FROM pg_advisory_xact_lock({owner}::bigint)").scalar::<bool>().await?;
+            let private = jobs::private_dependencies(tx, owner, key).await?;
+            let Ok(parsed) = release::validate_catalog_with_private(&bytes, &private) else {
+                invalid!(revision_id => "当前目录或私有库与插件不兼容，请核对依赖。");
+            };
             verify_candidate(tx, &base, key, true, &parsed).await
         } else {
             themes::eligible(tx, revision_id, key, &ready.variants[0].sha256).await
